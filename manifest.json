@@ -12,8 +12,6 @@
   },
   "permissions": ["storage"],
   "host_permissions": [
-    "https://cdn.syndication.twimg.com/*",
-    "https://pbs.twimg.com/*",
     "https://public.api.bsky.app/*",
     "https://cdn.bsky.app/*",
     "https://video.bsky.app/*",

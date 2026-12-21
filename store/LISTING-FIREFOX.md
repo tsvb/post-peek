@@ -53,20 +53,24 @@ When someone links to a post, you usually want to see that one post, not land on
 
 <ul>
 <li>Marks every openable x.com, twitter.com, and bsky.app post link with a small blue dot, so you know before you click.</li>
-<li>Opens the post in a popup: the text, photos, video, link previews, quoted posts, and reply context.</li>
+<li>Opens the post in a popup: the text, photos, video, link previews, quoted posts, and reply context. X posts appear as X's own embedded post.</li>
 <li>Shows likes, replies, and the date, with a button to open the post on X or Bluesky if you want the full thread.</li>
-<li>Follows quoted posts and "Replying to" links inside the same popup.</li>
+<li>Follows Bluesky's quoted posts and "Replying to" links inside the same popup.</li>
 <li>Closes with Esc or a click outside the popup, returning focus to where you were.</li>
 <li>Matches your system's light or dark theme, or set one in the settings.</li>
 </ul>
 
 <b>Privacy</b>
 
-Post Peek never sends your cookies or login to X or Bluesky, and never tells either which site you were reading. Posts are fetched anonymously from the same public services that power each site's embedded posts, with no credentials and no Referer. Images are fetched by the extension itself rather than by the page, and video plays in a sandboxed frame, so no request carries the address or origin of the page you are on. Video is not fetched until you press play (GIFs, which loop on their own, load with the post). You do not need an account on either site.
+Post Peek never sends your cookies or login to X or Bluesky, and you do not need an account on either site.
+
+X posts appear as X's own embedded post, the one websites use, held in a frame of the extension's own. The frame sends no cookies (in Chrome it is credentialless; in Firefox, Total Cookie Protection keeps x.com's cookies out) and no Referer, and it cannot act on the page. X's embed can still learn the domain of the site you are reading, as it can wherever a post is embedded, because the browser shows every frame the origins of the pages it sits in.
+
+Bluesky posts are fetched anonymously from Bluesky's public API, the one behind its own embedded posts, with no credentials and no Referer. Images are fetched by the extension itself rather than by the page, and video plays in a sandboxed frame, so no request to Bluesky carries the address or origin of the page you are on. Video is not fetched until you press play (GIFs, which loop on their own, load with the post).
 
 Bluesky's choices are respected: posts whose authors hide them from logged-out viewers and posts Bluesky's moderators have hidden are not shown, and media labeled adult or graphic stays behind a click and is not fetched until you ask.
 
-The extension never scans the pages you visit or touches their links. The dot marker is pure CSS, only the link you click is inspected, and only clicks you make yourself count. It exposes no web-accessible resources, and with the dot marker turned off it writes nothing to the page. A site that goes looking can still tell the extension is installed, because the dot stylesheet is present on every page.
+The extension never scans the pages you visit or touches their links. The dot marker is pure CSS, only the link you click is inspected, and only clicks you make yourself count. Its one web-accessible file is the frame that holds X's embed, at an address unique to your browser (in Chrome, new every session), and with the dot marker turned off it writes nothing to the page until you open a post. A site that goes looking can still tell the extension is installed, because the dot stylesheet is present on every page.
 
 The extension collects nothing. No analytics, no telemetry, no accounts, no servers of ours. Your only stored data is five settings (on/off, on/off for each of X and Bluesky, dot marker, theme) kept on your device in the browser's local extension storage, never synced.
 
@@ -114,7 +118,11 @@ fill in.
 
 ## Notes to reviewer
 
-Post Peek fetches the clicked post as JSON from cdn.syndication.twimg.com, the endpoint behind X's own embedded posts, or from public.api.bsky.app, the unauthenticated API behind Bluesky's, with credentials omitted and no Referer, and renders it with DOM APIs inside a closed shadow root. No remote code is loaded. pbs.twimg.com (X) and cdn.bsky.app, video.bsky.app, and video.cdn.bsky.app (Bluesky) serve the post's avatar, photos, link-card images, and video thumbnails (video.bsky.app redirects a thumbnail to video.cdn.bsky.app). The background script fetches every image itself and displays it inline, because a request made by the page would tell the media host which site the user is reading; that is why they are host permissions. Version 1.3.0 drops the video.twimg.com host permission, which video in a frame never needed. Video plays in a sandboxed srcdoc frame that contains markup only, no script. A GIF's frame carries sandbox="allow-scripts" only because that is what lifts the sandbox's block on autoplay; the frame's document still has no script, and without allow-same-origin its origin stays opaque. The content script runs on http and https pages because it has to intercept clicks on post links wherever the user is reading; it does not scan the DOM (the dot marker is a static stylesheet matched on href) and reads only the address of the clicked link.
+Post Peek fetches a clicked Bluesky post as JSON from public.api.bsky.app, the unauthenticated API behind Bluesky's own embedded posts, with credentials omitted and no Referer, and renders it with DOM APIs inside a closed shadow root. cdn.bsky.app, video.bsky.app, and video.cdn.bsky.app serve the post's avatar, photos, link-card images, and video thumbnails (video.bsky.app redirects a thumbnail to video.cdn.bsky.app). The background script fetches every image itself and displays it inline, because a request made by the page would tell the media host which site the user is reading; that is why they are host permissions.
+
+X posts are no longer fetched: X's syndication API now refuses requests from anything but X's own embed page, so this version drops the cdn.syndication.twimg.com and pbs.twimg.com host permissions. Instead the popup frames src/x-embed.html, the extension's only web-accessible resource, and that page frames X's public embed (platform.twitter.com/embed/Tweet.html) in a sandboxed iframe (allow-scripts allow-same-origin allow-popups allow-popups-to-escape-sandbox, no top navigation) with referrerpolicy="no-referrer". X's code runs in X's own origin with no access to extension APIs; no remote code runs in an extension context. The embed's resize and loaded messages are relayed from that page to the content script through runtime messaging (background script, then tabs.sendMessage to the tab's top frame), so the host page never receives them. src/x-embed.js validates everything in its own URL, since any site may load a web-accessible page. The manifest marks it use_dynamic_url for Chrome; Firefox's per-browser UUID already keeps the address unguessable.
+
+Bluesky video plays in a sandboxed srcdoc frame that contains markup only, no script. A GIF's frame carries sandbox="allow-scripts" only because that is what lifts the sandbox's block on autoplay; the frame's document still has no script, and without allow-same-origin its origin stays opaque. The content script runs on http and https pages because it has to intercept clicks on post links wherever the user is reading; it does not scan the DOM (the dot marker is a static stylesheet matched on href) and reads only the address of the clicked link.
 
 Build: `node scripts/build-zip.js` with Node 24, no dependencies. It zips `manifest.json`, `icons/`, `src/`, `options/` unchanged, except that for the Firefox zip `manifest.json` is rewritten by `scripts/firefox-manifest.js` (background service worker becomes a background script, plus the gecko block). Everything else in the zip is byte-identical to the repository at the tagged commit.
 
@@ -122,7 +130,11 @@ Testing: serve the repository folder over HTTP (`python -m http.server 8000`) an
 
 ## Version notes
 
-Paste into "Release notes" when uploading the version. For 1.4.0:
+Paste into "Release notes" when uploading the version. Draft for the next version (not yet released):
+
+X posts work again. X's embed service stopped answering anything but X's own embedded posts, so X posts now open as X's own embedded post inside the popup, in a frame that sends no cookies or Referer and cannot act on the page. Post Peek no longer needs any permission for X. X's embed can learn the domain of the site you are reading, as embedded posts can anywhere; see the privacy policy.
+
+For 1.4.0:
 
 A switch for each site. The settings now have "X posts" and "Bluesky posts" under "Enable post peeking". With one off, that site's links get no dot and open as any other link does. Both are on by default, and nothing else changes.
 

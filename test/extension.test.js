@@ -22,7 +22,6 @@ const { toFirefoxManifest } = require('../scripts/firefox-manifest');
 const firefoxManifest = toFirefoxManifest(manifest);
 
 const MEDIA_HOSTS = [
-  'pbs.twimg.com', 'video.twimg.com',
   'cdn.bsky.app', 'video.bsky.app', 'video.cdn.bsky.app',
 ];
 const PREFIXES = ['', 'www.', 'mobile.', 'm.'];
@@ -82,7 +81,7 @@ function loadBackground(fetchStub) {
     tabs: { sendMessage: (...args) => sent.push(args.slice(0, 3)) },
   };
   const api = new Function('chrome', 'fetch', 'setTimeout', `${backgroundJs}
-    return { fetchTweet, fetchBsky, fetchMedia, relayEmbed, cache, CACHE_TTL };`)(chrome, fetchStub, (fn, ms) => timers.push({ fn, ms }));
+    return { fetchBsky, fetchMedia, relayEmbed, cache, CACHE_TTL };`)(chrome, fetchStub, (fn, ms) => timers.push({ fn, ms }));
   return { ...api, timers, sent };
 }
 
@@ -115,8 +114,6 @@ test('manifest description fits the 132-character limit', () => {
 test('manifest asks for only the declared permissions', () => {
   assert.deepStrictEqual(manifest.permissions, ['storage']);
   assert.deepStrictEqual(manifest.host_permissions.slice().sort(), [
-    'https://cdn.syndication.twimg.com/*',
-    'https://pbs.twimg.com/*',
     'https://public.api.bsky.app/*',
     'https://cdn.bsky.app/*',
     'https://video.bsky.app/*',
@@ -449,8 +446,8 @@ test('images load only through the service worker', () => {
     return { fn, sent, node };
   };
   const ok = run(Promise.resolve('data:image/png;base64,AAAA'));
-  assert.strictEqual(ok.fn('https://pbs.twimg.com/media/a.jpg'), ok.node);
-  assert.deepStrictEqual(ok.sent, [{ type: 'fetchMedia', url: 'https://pbs.twimg.com/media/a.jpg' }]);
+  assert.strictEqual(ok.fn('https://cdn.bsky.app/img/a.jpg'), ok.node);
+  assert.deepStrictEqual(ok.sent, [{ type: 'fetchMedia', url: 'https://cdn.bsky.app/img/a.jpg' }]);
   assert.ok(!('src' in ok.node), 'the image has a source before the service worker answered');
   const bad = run(Promise.resolve('x'));
   assert.deepStrictEqual(bad.fn('https://evil.com/a.jpg'), { tag: 'span' });
@@ -585,32 +582,6 @@ test('the popup host is re-attached if the page dropped it', () => {
 
 // ------------------------------------------------------------------- text
 
-test('X post text is unescaped after it is cut', () => {
-  const unescapeX = new Function(`${extractFn(contentJs, 'unescapeX')}; return unescapeX;`)();
-  assert.strictEqual(unescapeX('R&amp;D &lt;3 a &gt; b'), 'R&D <3 a > b');
-  assert.strictEqual(unescapeX('&amp;lt;'), '&lt;', 'text must be unescaped once, not twice');
-  // Entity indices count the escaped text, so slices are cut first.
-  const renderText = extractFn(contentJs, 'renderText');
-  assert.strictEqual((renderText.match(/out\.append\(unescapeX\(chars\.slice\(/g) || []).length, 2);
-});
-
-// Seen on a real post: display_text_range is in UTF-16 units, entity indices
-// in code points, so the hidden media link straddled the end of the range and
-// its first characters (" h" of " https://t.co/...") leaked into the text.
-test('X text ends at a media link that straddles the display range', () => {
-  const node = () => ({ parts: [], append(x) { this.parts.push(x); }, get lastChild() { return null; } });
-  const renderText = new Function('el', 'extLink', 'unescapeX', `${sliceFn(contentJs, 'renderText')}; return renderText;`)(
-    node, (href, label) => ({ label }), (s) => s,
-  );
-  const text = 'Hey 👑 you https://t.co/abcdefghij';
-  const start = Array.from(text).indexOf('h', 5); // code points
-  const out = renderText({ text, display_text_range: [0, start + 2], entities: { media: [{ indices: [start, Array.from(text).length] }] } });
-  assert.deepStrictEqual(out.parts, ['Hey 👑 you ']);
-  // An entity wholly past the range is still just left out.
-  const plain = renderText({ text: 'ab https://t.co/x', display_text_range: [0, 2], entities: { media: [{ indices: [3, 17] }] } });
-  assert.deepStrictEqual(plain.parts, ['ab']);
-});
-
 test('Bluesky link text naming another site is detected', () => {
   const namedHost = new Function(`${extractFn(contentJs, 'namedHost')}; return namedHost;`)();
   assert.strictEqual(namedHost('example.com/a/long/pa...'), 'example.com');
@@ -626,19 +597,18 @@ test('media is restricted to the declared hosts', () => {
   assert.deepStrictEqual([...guards.MEDIA_HOSTS].sort(), MEDIA_HOSTS.slice().sort());
 
   for (const url of [
-    'https://pbs.twimg.com/media/a.jpg',
-    'https://video.twimg.com/v/a.mp4',
     'https://cdn.bsky.app/img/avatar/plain/did:plc:a/b',
     'https://video.bsky.app/watch/did%3Aplc%3Aa/b/playlist.m3u8',
   ]) assert.ok(guards.safeMediaUrl(url), `should allow ${url}`);
 
   for (const url of [
-    'http://pbs.twimg.com/media/a.jpg',      // must be https
-    'https://abs.twimg.com/a.png',           // dropped from host_permissions
+    'http://cdn.bsky.app/img/a.jpg',         // must be https
+    'https://pbs.twimg.com/media/a.jpg',     // X media: the embed loads its own
+    'https://video.twimg.com/v/a.mp4',
     'https://evil.com/a.jpg',
-    'https://pbs.twimg.com.evil.com/a.jpg',  // suffix trick
+    'https://cdn.bsky.app.evil.com/a.jpg',   // suffix trick
     'https://bsky.app/img/a.jpg',            // not a media host
-    'https://evil.com/?x=pbs.twimg.com',
+    'https://evil.com/?x=cdn.bsky.app',
     'data:image/png;base64,AAAA',
     'javascript:alert(1)',
     undefined,
@@ -656,16 +626,16 @@ test('links allow any http(s) target but no other scheme', () => {
 // ---------------------------------------------------------------- service worker
 
 // The proxy only ever fetches images, and the manifest asks for exactly its
-// hosts plus the two that serve posts. video.twimg.com is in neither: the
-// player's frame loads X video with no help from the extension.
-test('the proxy enforces the same allowlist, less the video-only host', () => {
+// hosts plus the one that serves Bluesky posts. X needs no host permission:
+// its posts are X's own embed, framed in an extension page.
+test('the proxy enforces the same allowlist as the popup', () => {
   const bg = evalExpr(
     backgroundJs,
     /const MEDIA_HOSTS = new Set\((\[[^\]]*\])\)/,
     'background MEDIA_HOSTS',
   );
-  assert.deepStrictEqual(bg.slice().sort(), MEDIA_HOSTS.filter((h) => h !== 'video.twimg.com').sort());
-  const apis = ['cdn.syndication.twimg.com', 'public.api.bsky.app'];
+  assert.deepStrictEqual(bg.slice().sort(), MEDIA_HOSTS.slice().sort());
+  const apis = ['public.api.bsky.app'];
   assert.deepStrictEqual(
     manifest.host_permissions.map((p) => new URL(p.replace('/*', '/')).hostname).sort(),
     [...bg, ...apis].sort(),
@@ -768,34 +738,25 @@ test('cached posts are evicted when they expire', async () => {
   assert.strictEqual((backgroundJs.match(/cache\.set\(/g) || []).length, 1);
 });
 
-test('an X post id that is not a number is never requested', async () => {
-  let requests = 0;
-  const bg = loadBackground(async () => { requests++; return jsonResponse({}); });
-  for (const id of ['', 'abc', '20?x=1', 'bsky:did:plc:a/1', '1'.repeat(26)]) {
-    await assert.rejects(bg.fetchTweet(id), /POST_NOT_FOUND/);
-  }
-  assert.strictEqual(requests, 0);
-});
-
 test('the media proxy returns only images, from the allowlist, uncached', async () => {
   const image = (url, type = 'image/jpeg') => ({
     ok: true, status: 200, url, headers: { get: () => type }, arrayBuffer: async () => new Uint8Array([1, 2, 3]).buffer,
   });
   const seen = [];
   const bg = loadBackground(async (url, init) => { seen.push({ url, init }); return image(url); });
-  assert.strictEqual(await bg.fetchMedia('https://pbs.twimg.com/media/a.jpg'), 'data:image/jpeg;base64,AQID');
+  assert.strictEqual(await bg.fetchMedia('https://cdn.bsky.app/img/a.jpg'), 'data:image/jpeg;base64,AQID');
   assert.deepStrictEqual(seen[0].init, { credentials: 'omit', referrerPolicy: 'no-referrer', cache: 'no-store' });
 
   await assert.rejects(bg.fetchMedia('https://evil.com/a.jpg'), /BAD_HOST/);
   assert.strictEqual(seen.length, 1, 'a host off the allowlist was contacted');
   const redirected = loadBackground(async () => image('https://evil.com/a.jpg'));
-  await assert.rejects(redirected.fetchMedia('https://pbs.twimg.com/media/a.jpg'), /BAD_HOST/);
+  await assert.rejects(redirected.fetchMedia('https://cdn.bsky.app/img/a.jpg'), /BAD_HOST/);
   const video = loadBackground(async (url) => image(url, 'video/mp4'));
   await assert.rejects(video.fetchMedia('https://video.bsky.app/a.mp4'), /NOT_AN_IMAGE/);
-  // X video is loaded by the player's frame, never by the proxy.
-  await assert.rejects(bg.fetchMedia('https://video.twimg.com/a.mp4'), /BAD_HOST/);
+  // X media is loaded by X's embed, never by the proxy.
+  await assert.rejects(bg.fetchMedia('https://pbs.twimg.com/media/a.jpg'), /BAD_HOST/);
   const huge = loadBackground(async (url) => ({ ...image(url), headers: { get: (h) => (h === 'content-length' ? String(21 * 1024 * 1024) : 'image/jpeg') } }));
-  await assert.rejects(huge.fetchMedia('https://pbs.twimg.com/media/a.jpg'), /TOO_LARGE/);
+  await assert.rejects(huge.fetchMedia('https://cdn.bsky.app/img/a.jpg'), /TOO_LARGE/);
 
   // video.cdn.bsky.app serves JPEG thumbnails as application/octet-stream, so
   // a mislabeled image is recognized by its first bytes, and only by those.
@@ -817,7 +778,7 @@ test('settings live in local storage, sync only for the one-time migration', () 
 test('every request is made without cookies, a Referer or the disk cache', () => {
   const count = (re) => (backgroundJs.match(re) || []).length;
   const fetches = count(/\bfetch\(/g);
-  assert.ok(fetches >= 3, 'expected at least the X post, Bluesky post and media fetches');
+  assert.ok(fetches >= 2, 'expected at least the Bluesky post and media fetches');
   // Every fetch in the service worker must carry both options, so a new one
   // cannot be added without them.
   assert.strictEqual(count(/credentials: 'omit'/g), fetches, 'a fetch is missing credentials: omit');
