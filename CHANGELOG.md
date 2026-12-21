@@ -3,6 +3,43 @@
 All notable changes to Post Peek. Versions follow [semantic versioning](https://semver.org/),
 and each released version is a git tag and an upload to the Chrome Web Store and addons.mozilla.org.
 
+## [1.5.0] - 2026-12-21
+
+X posts work again. X's syndication API, which every earlier version fetched X posts from,
+now refuses any request that does not come from X's own embed page, so X posts failed with
+"X returned an error (HTTP 403)". They now open as X's own embedded post, inside the popup.
+
+### Changed
+
+- X posts are shown in X's official embed (`platform.twitter.com/embed/Tweet.html`)
+  instead of being fetched and drawn by the extension. The embed sits in a sandboxed
+  frame that cannot navigate the tab, sends no Referer, and in Chrome is credentialless,
+  so no X cookie is sent even when you are signed in to X. Firefox ignores credentialless;
+  there, Total Cookie Protection keeps x.com's cookies out.
+- That frame lives inside an extension page, `src/x-embed.html`, rather than in the page
+  you are reading. The embed posts its height and the post id to its parent, and its
+  address would show in the parent's resource timing; with the extension page as its
+  parent, the site sees neither. The page reports to the popup through the service
+  worker, which relays only resize, rendered and no_results events, only from that page,
+  and only to the top frame of its own tab. An extension frame is also exempt from the
+  site's CSP, so sites that forbid frames do not block X posts.
+- `src/x-embed.html` is the extension's first web-accessible resource, declared with
+  `use_dynamic_url` so in Chrome its address changes every session and cannot be used to
+  detect the extension. It checks every parameter in its own URL, since any site may load it.
+- Following a quoted post or a "Replying to" link inside the popup now works for Bluesky
+  only. On X, those links open in a new tab, as X's embed does everywhere.
+- PRIVACY.md, both store listings and the README describe the embed, including what it
+  still lets X learn: Chrome shows any frame the origins of the pages it sits in
+  (`location.ancestorOrigins`), so X's embed can learn the domain of the site you are
+  reading, though not the page's address. "Post Peek never tells X which site you were
+  reading" is no longer claimed.
+
+### Removed
+
+- The `cdn.syndication.twimg.com` and `pbs.twimg.com` host permissions. Post Peek no
+  longer asks for any X host: X's embed loads its own post and media.
+- The service worker's X fetch (`fetchTweet`) and the extension's own X renderer.
+
 ## [1.4.0] - 2026-10-04
 
 ### Added
@@ -269,7 +306,8 @@ Repository and test changes only. The packaged extension - `manifest.json`, `src
   a release workflow that checks the tag against the manifest version and attaches the
   zip to a GitHub release, and Chrome Web Store listing copy, screenshots, and promo tiles.
 
-[Unreleased]: https://github.com/tsvb/post-peek/compare/v1.4.0...HEAD
+[Unreleased]: https://github.com/tsvb/post-peek/compare/v1.5.0...HEAD
+[1.5.0]: https://github.com/tsvb/post-peek/releases/tag/v1.5.0
 [1.4.0]: https://github.com/tsvb/post-peek/releases/tag/v1.4.0
 [1.3.0]: https://github.com/tsvb/post-peek/releases/tag/v1.3.0
 [1.2.0]: https://github.com/tsvb/post-peek/releases/tag/v1.2.0

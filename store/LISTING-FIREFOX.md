@@ -130,13 +130,9 @@ Testing: serve the repository folder over HTTP (`python -m http.server 8000`) an
 
 ## Version notes
 
-Paste into "Release notes" when uploading the version. Draft for the next version (not yet released):
+Paste into "Release notes" when uploading the version. For 1.5.0:
 
 X posts work again. X's embed service stopped answering anything but X's own embedded posts, so X posts now open as X's own embedded post inside the popup, in a frame that sends no cookies or Referer and cannot act on the page. Post Peek no longer needs any permission for X. X's embed can learn the domain of the site you are reading, as embedded posts can anywhere; see the privacy policy.
-
-For 1.4.0:
-
-A switch for each site. The settings now have "X posts" and "Bluesky posts" under "Enable post peeking". With one off, that site's links get no dot and open as any other link does. Both are on by default, and nothing else changes.
 
 ## Assets
 
