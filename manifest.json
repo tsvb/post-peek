@@ -38,6 +38,13 @@
       "all_frames": false
     }
   ],
+  "web_accessible_resources": [
+    {
+      "resources": ["src/x-embed.html"],
+      "matches": ["http://*/*", "https://*/*"],
+      "use_dynamic_url": true
+    }
+  ],
   "options_ui": {
     "page": "options/options.html",
     "open_in_tab": false

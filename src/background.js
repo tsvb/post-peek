@@ -192,7 +192,36 @@ async function fetchMedia(url) {
   return `data:${type};base64,${toBase64(buf)}`;
 }
 
-chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+// The X embed's frame (src/x-embed.html) reports through here: its height and
+// whether the post loaded go to the content script of the tab that holds the
+// frame, and to its top frame only, where the popup is. Nothing else is
+// relayed. Only that extension page may send these: a content script's sender
+// URL is the page it runs on, and content scripts never run on extension pages.
+const X_EMBED_EVENTS = new Set(['resize', 'rendered', 'no_results']);
+
+function relayEmbed(msg, sender) {
+  if (sender?.id !== chrome.runtime.id) return false;
+  let from;
+  try { from = new URL(sender.url); } catch { return false; }
+  if (!/^(?:chrome|moz)-extension:$/.test(from.protocol) || from.pathname !== '/src/x-embed.html') return false;
+  const tabId = sender.tab?.id;
+  if (!Number.isInteger(tabId) || tabId < 0) return false;
+  if (!X_EMBED_EVENTS.has(msg.event) || !/^[0-9a-f]{32}$/.test(String(msg.n))) return false;
+  const out = { type: 'xEmbedEvent', n: msg.n, event: msg.event };
+  if (msg.event === 'resize') {
+    const h = Number(msg.height);
+    if (!(h > 0 && h < 20000)) return false;
+    out.height = Math.ceil(h);
+  }
+  chrome.tabs.sendMessage(tabId, out, { frameId: 0 }, () => void chrome.runtime.lastError);
+  return true;
+}
+
+chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  if (msg?.type === 'xEmbedEvent') {
+    sendResponse({ ok: relayEmbed(msg, sender) });
+    return false;
+  }
   (async () => {
     try {
       if (msg?.type === 'fetchTweet') {

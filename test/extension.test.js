@@ -75,11 +75,15 @@ function sliceFn(src, name) {
 // rather than started, so a test can fire them by hand.
 function loadBackground(fetchStub) {
   const timers = [];
+  const sent = [];
   const listener = { addListener() {} };
-  const chrome = { runtime: { onMessage: listener, onInstalled: listener } };
+  const chrome = {
+    runtime: { id: 'ext', onMessage: listener, onInstalled: listener },
+    tabs: { sendMessage: (...args) => sent.push(args.slice(0, 3)) },
+  };
   const api = new Function('chrome', 'fetch', 'setTimeout', `${backgroundJs}
-    return { fetchTweet, fetchBsky, fetchMedia, cache, CACHE_TTL };`)(chrome, fetchStub, (fn, ms) => timers.push({ fn, ms }));
-  return { ...api, timers };
+    return { fetchTweet, fetchBsky, fetchMedia, relayEmbed, cache, CACHE_TTL };`)(chrome, fetchStub, (fn, ms) => timers.push({ fn, ms }));
+  return { ...api, timers, sent };
 }
 
 const jsonResponse = (body) => ({
@@ -121,8 +125,15 @@ test('manifest asks for only the declared permissions', () => {
 });
 
 // A web-accessible resource gives any site a chrome-extension:// URL to probe.
-test('no web-accessible resources', () => {
-  assert.ok(!('web_accessible_resources' in manifest));
+// The one exception is the frame that holds X's embed, behind a dynamic URL
+// (in Chrome, a new one every session) so it cannot be used to detect the
+// extension. Firefox already gives each browser instance a random UUID.
+test('the only web-accessible resource is the X embed frame, behind a dynamic URL', () => {
+  assert.deepStrictEqual(manifest.web_accessible_resources, [{
+    resources: ['src/x-embed.html'],
+    matches: ['http://*/*', 'https://*/*'],
+    use_dynamic_url: true,
+  }]);
 });
 
 test('content scripts load popup-css.js first, at document_start', () => {
@@ -147,6 +158,8 @@ test('every file the manifest references exists', () => {
     ...cs.css,
     manifest.options_ui.page,
     manifest.action.default_popup,
+    ...manifest.web_accessible_resources.flatMap((w) => w.resources),
+    'src/x-embed.js',
   ]);
   for (const f of refs) {
     assert.ok(fs.existsSync(path.join(root, f)), `missing ${f}`);
@@ -315,8 +328,7 @@ test('videos play only inside the sandboxed no-referrer frame', () => {
   assert.ok(player.includes('preload="none"'), 'video must not load before play is pressed');
   // allow-same-origin would give the frame the page's origin back, and with it
   // the Origin header this frame exists to avoid.
-  // X's embed frame (showXEmbed) has a sandbox of its own, checked below.
-  const code = withoutXEmbed.replace(/^\s*\/\/.*$/gm, '');
+  const code = contentJs.replace(/^\s*\/\/.*$/gm, '');
   assert.deepStrictEqual(code.match(/allow-[a-z-]+/g), ['allow-scripts'], 'the player sandbox was loosened');
 
   // No <video> may be built any other way. The one createElement('video') is
@@ -404,9 +416,7 @@ test('the frame-focus listener lives only while the popup is open', () => {
   assert.strictEqual((contentJs.match(/addEventListener\('blur'/g) || []).length, 1);
   // Nothing may be learned from the frame by messaging: a message event is
   // one the page can see, and forge.
-  // The one exception is X's embed, whose only messages are its height and
-  // whether the post loaded (see the showXEmbed test).
-  const code = withoutXEmbed.replace(/^\s*\/\/.*$/gm, '');
+  const code = contentJs.replace(/^\s*\/\/.*$/gm, '');
   assert.ok(!/postMessage|addEventListener\('message'|onmessage/.test(code), 'the popup talks to its frames');
 });
 
@@ -847,32 +857,80 @@ test('the changelog has an entry for the shipping version', () => {
 
 // ------------------------------------------------------------- X embed
 
-// X posts are shown in X's own embed page. The frame must carry no cookies, no
-// Referer, and no power over the page, and only the embed may talk to it.
-test('X posts load only in the credentialless, no-referrer embed frame', () => {
+const xEmbedJs = read('src/x-embed.js');
+const xEmbed = require('../src/x-embed.js');
+
+// The popup frames only the extension's own page; nothing about the post goes
+// through the site's window, and the site can neither read nor forge it.
+test('the popup frames X posts only through the extension page', () => {
   const fn = sliceFn(contentJs, 'showXEmbed');
-  assert.match(fn, /el\('iframe', \{[^}]*credentialless: ''/, 'the frame must be credentialless');
-  assert.ok(fn.includes('frame.credentialless = true;'));
-  assert.match(fn, /referrerpolicy: 'no-referrer'/, 'the frame must send no Referer');
-  assert.match(fn, /sandbox: 'allow-scripts allow-same-origin allow-popups allow-popups-to-escape-sandbox'/,
-    'the embed sandbox changed');
-  assert.ok(!/allow-top-navigation|allow-forms|allow-modals/.test(contentJs.replace(/^\s*\/\/.*$/gm, '')), 'a frame may navigate or prompt the page');
-  assert.strictEqual(evalExpr(contentJs, /const X_EMBED = ('[^']+');/, 'X_EMBED'), 'https://platform.twitter.com/embed/Tweet.html');
-  // The source is set once, last, after credentialless is in place.
-  assert.deepStrictEqual(fn.match(/\.src\s*=[^=][^;]*/g), ['.src = url.href']);
-  assert.ok(fn.indexOf('frame.src = url.href') > fn.indexOf('card.append(frame)'));
-  // Only the embed's own frame, from X's origin, is listened to.
-  assert.ok(fn.includes('e.source !== frame.contentWindow || e.origin !== X_EMBED_ORIGIN'));
-  assert.ok(fn.includes("window.removeEventListener('message', onMessage)"));
+  assert.deepStrictEqual(fn.match(/\.src\s*=[^=][^;]*/g), [".src = `${chrome.runtime.getURL('src/x-embed.html')}#${hash}`"]);
+  assert.ok(fn.indexOf('frame.src =') > fn.indexOf('card.append(frame)'));
+  assert.ok(!/platform\.twitter\.com/.test(contentJs.replace(/^\s*\/\/.*$/gm, '')), 'content.js loads X directly');
+  // Events come by runtime messaging, and only for the embed now showing.
+  assert.ok(extractFn(contentJs, 'onRuntimeMessage').includes('msg.n !== embedHandler.n'));
   assert.ok(extractFn(contentJs, 'closePopup').includes('stopEmbed()'), 'the embed outlives the popup');
+  const nonce = new Function(`const crypto = globalThis.crypto; ${extractFn(contentJs, 'embedNonce')}; return embedNonce;`)();
+  assert.match(nonce(), /^[0-9a-f]{32}$/);
+});
+
+test('the embed frame is credentialless, sends no Referer and cannot navigate the tab', () => {
+  const code = xEmbedJs.replace(/^\s*\/\/.*$/gm, '');
+  assert.ok(code.includes("frame.setAttribute('credentialless', '');"));
+  assert.ok(code.includes('frame.credentialless = true;'));
+  assert.ok(code.includes("frame.setAttribute('referrerpolicy', 'no-referrer');"));
+  assert.ok(code.includes("frame.setAttribute('sandbox', 'allow-scripts allow-same-origin allow-popups allow-popups-to-escape-sandbox');"));
+  assert.ok(!/allow-top-navigation|allow-forms|allow-modals/.test(code), 'the embed may navigate or prompt');
+  assert.ok(read('src/x-embed.html').includes('<meta name="referrer" content="no-referrer">'));
+  // The source is set once, last, after credentialless is in place.
+  assert.deepStrictEqual(code.match(/\.src\s*=[^=][^;]*/g), ['.src = url.href']);
+  assert.ok(code.indexOf('frame.src = url.href') > code.indexOf("setAttribute('credentialless'"));
+  assert.ok(code.includes("const X_EMBED = 'https://platform.twitter.com/embed/Tweet.html';"));
+  // Only the embed's own frame, from X's origin, is listened to.
+  assert.ok(code.includes('e.source !== frame.contentWindow || e.origin !== X_EMBED_ORIGIN'));
+  assert.ok(!/postMessage/.test(code), 'the frame talks to its parent');
+});
+
+// Any site may load a web-accessible page, so its URL is untrusted input.
+test('the embed frame accepts only well-formed parameters', () => {
+  const n = 'a'.repeat(32);
+  assert.deepStrictEqual(xEmbed.readParams(`#id=20&n=${n}&theme=dark&lang=en`), { id: '20', n, theme: 'dark', lang: 'en' });
+  for (const bad of [
+    `#id=20x&n=${n}&theme=dark&lang=en`,
+    `#id=20&n=short&theme=dark&lang=en`,
+    `#id=20&n=${n}&theme=blue&lang=en`,
+    `#id=20&n=${n}&theme=dark&lang=en-US`,
+    `#n=${n}&theme=dark&lang=en`,
+    '',
+  ]) assert.strictEqual(xEmbed.readParams(bad), null, bad);
 });
 
 test('the embed messages are read, never trusted beyond their height', () => {
-  const embedMessage = new Function(`${extractFn(contentJs, 'embedMessage')}; return embedMessage;`)();
+  const { embedMessage } = xEmbed;
   const msg = (method, params) => ({ 'twttr.embed': { jsonrpc: '2.0', method, params } });
   assert.deepStrictEqual(embedMessage(msg('twttr.private.resize', [{ height: 400 }])), { method: 'resize', params: { height: 400 } });
   assert.deepStrictEqual(embedMessage(JSON.stringify(msg('twttr.private.rendered', [{}]))), { method: 'rendered', params: {} });
   assert.strictEqual(embedMessage('not json'), null);
   assert.strictEqual(embedMessage({ other: 1 }), null);
   assert.strictEqual(embedMessage(msg(42)), null);
+});
+
+test('the service worker relays embed events only from the embed frame, to its tab', () => {
+  const bg = loadBackground(async () => { throw new Error('no fetch'); });
+  const n = 'b'.repeat(32);
+  const frame = { id: 'ext', url: 'chrome-extension://dyn/src/x-embed.html#id=20', tab: { id: 7 }, frameId: 3 };
+  assert.strictEqual(bg.relayEmbed({ event: 'resize', n, height: 224.5, extra: 'x' }, frame), true);
+  assert.deepStrictEqual(bg.sent.pop(), [7, { type: 'xEmbedEvent', n, event: 'resize', height: 225 }, { frameId: 0 }]);
+  assert.strictEqual(bg.relayEmbed({ event: 'no_results', n }, { ...frame, url: 'moz-extension://u/src/x-embed.html' }), true);
+  assert.deepStrictEqual(bg.sent.pop()[1], { type: 'xEmbedEvent', n, event: 'no_results' });
+  for (const [msg, sender] of [
+    [{ event: 'resize', n, height: 10 }, { ...frame, url: 'https://evil.example/src/x-embed.html' }], // a content script
+    [{ event: 'resize', n, height: 10 }, { ...frame, id: 'other' }],
+    [{ event: 'resize', n, height: 10 }, { ...frame, url: 'chrome-extension://dyn/options/options.html' }],
+    [{ event: 'resize', n, height: 10 }, { ...frame, tab: undefined }],
+    [{ event: 'resize', n, height: -1 }, frame],
+    [{ event: 'click', n }, frame],
+    [{ event: 'rendered', n: 'nope' }, frame],
+  ]) assert.strictEqual(bg.relayEmbed(msg, sender), false, JSON.stringify([msg, sender.url]));
+  assert.strictEqual(bg.sent.length, 0);
 });

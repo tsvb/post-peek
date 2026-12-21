@@ -608,7 +608,7 @@
         ? 'This post is unavailable (the account may be blocked, deactivated, or taken down).'
         : 'This post is unavailable to embed (it may be from a protected account, age-restricted, or removed).';
     } else if (code === 'LOGGED_IN_ONLY') msg = 'The author has asked that their posts be shown only to people signed in to Bluesky.';
-    else if (code === 'EMBED_TIMEOUT') msg = 'X\'s embed did not load. This site may not allow embedded posts.';
+    else if (code === 'EMBED_TIMEOUT') msg = 'X\'s embed did not load.';
     else if (code === 'HIDDEN_BY_BLUESKY') msg = 'Bluesky\'s moderators have hidden this post.';
     else if (/^HTTP_/.test(code)) msg = `${site} returned an error (${code.replace('HTTP_', 'HTTP ')}).`;
     else if (/Extension context invalidated|receiving end does not exist/i.test(code)) msg = 'Post Peek was updated. Reload this page to keep peeking.';
@@ -622,23 +622,15 @@
   // X's syndication API now refuses any request that does not come from its
   // own embed page (signed per load, Origin pinned to platform.twitter.com),
   // so an X post is shown in that embed page instead of drawn from its data.
-  //
-  // What the frame does and does not reveal:
-  // - credentialless: the frame gets fresh, throwaway storage, so no X cookie
-  //   rides along even if you are signed in to X. (Chrome. Firefox ignores the
-  //   attribute; there, Total Cookie Protection keeps x.com's cookies out of a
-  //   frame on another site.)
-  // - referrerpolicy="no-referrer": X is not told which page you were on.
-  // - sandbox without allow-top-navigation: the embed cannot navigate the page.
-  //   It needs allow-same-origin (its API checks the Origin header) and
-  //   allow-scripts, and links open in new tabs that escape the sandbox.
-  // - The page can tell a post was peeked: the embed posts its height and the
-  //   post id to window.parent with targetOrigin "*", and the frame's URL shows
-  //   in the page's resource timing.
-  const X_EMBED = 'https://platform.twitter.com/embed/Tweet.html';
-  const X_EMBED_ORIGIN = 'https://platform.twitter.com';
+  // The embed lives inside an extension page, src/x-embed.html (see the notes
+  // there), so the page you are reading never sees it: the embed talks only to
+  // that frame, and the frame answers through the service worker, which
+  // delivers to this script by chrome.runtime messaging. The page cannot read
+  // or forge those messages. It sees only a frame of the extension's own
+  // origin, behind a URL that changes every session in Chrome.
   const X_EMBED_TIMEOUT = 15000;
   let embedCleanup = null;
+  let embedHandler = null; // { n, on(msg) } for the embed now showing
 
   function stopEmbed() {
     if (embedCleanup) { embedCleanup(); embedCleanup = null; }
@@ -650,32 +642,19 @@
     return window.matchMedia?.('(prefers-color-scheme: dark)').matches || false;
   }
 
-  // The embed's messages: {"twttr.embed": {method: "twttr.private.<key>", params: [{...}]}},
-  // sometimes sent as a JSON string.
-  function embedMessage(data) {
-    if (typeof data === 'string') { try { data = JSON.parse(data); } catch { return null; } }
-    const m = data?.['twttr.embed'];
-    if (!m || typeof m.method !== 'string') return null;
-    return { method: m.method.replace(/^twttr\.private\./, ''), params: m.params?.[0] || {} };
+  function embedNonce() {
+    return Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join('');
   }
 
   // Puts the embed for ref into card; calls fail(code) if it never shows a post.
   function showXEmbed(ref, card, fail) {
     stopEmbed();
-    const url = new URL(X_EMBED);
-    url.searchParams.set('id', ref.id);
-    url.searchParams.set('dnt', 'true');
-    url.searchParams.set('theme', darkTheme() ? 'dark' : 'light');
-    url.searchParams.set('lang', (navigator.language || 'en').split('-')[0]);
-    const frame = el('iframe', {
-      class: 'lb-xembed lb-loading',
-      title: 'Post on X',
-      credentialless: '',
-      referrerpolicy: 'no-referrer',
-      sandbox: 'allow-scripts allow-same-origin allow-popups allow-popups-to-escape-sandbox',
-      scrolling: 'no',
+    const n = embedNonce();
+    const lang = (navigator.language || 'en').split('-')[0].toLowerCase();
+    const hash = new URLSearchParams({
+      id: ref.id, n, theme: darkTheme() ? 'dark' : 'light', lang: /^[a-z]{2,3}$/.test(lang) ? lang : 'en',
     });
-    frame.credentialless = true;
+    const frame = el('iframe', { class: 'lb-xembed lb-loading', title: 'Post on X', referrerpolicy: 'no-referrer', scrolling: 'no' });
 
     let shown = false;
     const reveal = () => {
@@ -685,33 +664,37 @@
       frame.classList.remove('lb-loading');
       card.querySelector('.lb-status')?.remove();
     };
-    const onMessage = (e) => {
-      if (e.source !== frame.contentWindow || e.origin !== X_EMBED_ORIGIN) return;
-      const m = embedMessage(e.data);
-      if (!m) return;
-      if (m.method === 'resize') {
-        const h = Number(m.params.height);
+    // Only the event, and for a resize the height, are taken from the message.
+    const on = (msg) => {
+      if (msg.event === 'resize') {
+        const h = Number(msg.height);
         if (h > 0 && h < 20000) frame.style.height = `${Math.ceil(h)}px`;
         reveal();
-      } else if (m.method === 'rendered') {
+      } else if (msg.event === 'rendered') {
         reveal();
-      } else if (m.method === 'no_results') {
+      } else if (msg.event === 'no_results') {
         stopEmbed();
         fail('POST_UNAVAILABLE');
       }
     };
-    // No word from the embed at all: blocked by the page's CSP, or X is down.
+    // No word from the embed at all: X is down, or blocked by the network.
     const timer = setTimeout(() => { if (!shown) { stopEmbed(); fail('EMBED_TIMEOUT'); } }, X_EMBED_TIMEOUT);
-    window.addEventListener('message', onMessage);
+    embedHandler = { n, on };
     embedCleanup = () => {
       clearTimeout(timer);
-      window.removeEventListener('message', onMessage);
+      if (embedHandler?.n === n) embedHandler = null;
       frame.remove();
     };
 
     card.classList.add('lb-embed');
     card.append(frame);
-    frame.src = url.href;
+    frame.src = `${chrome.runtime.getURL('src/x-embed.html')}#${hash}`;
+  }
+
+  // Events from the embed's frame, relayed by the service worker.
+  function onRuntimeMessage(msg) {
+    if (msg?.type !== 'xEmbedEvent' || !embedHandler || msg.n !== embedHandler.n) return;
+    embedHandler.on(msg);
   }
 
   function fetchPost(ref) {
@@ -808,6 +791,8 @@
     else delete document.documentElement.dataset.postpeekDots;
     applyTheme();
   }
+  try { chrome.runtime.onMessage.addListener(onRuntimeMessage); } catch { /* runtime unavailable */ }
+
   try {
     // Settings live in local storage only; nothing is synced to a Google account.
     chrome.storage.local.get(settings, (s) => { Object.assign(settings, s); applySettings(); });

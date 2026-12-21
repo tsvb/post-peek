@@ -69,8 +69,10 @@ var POST_PEEK_CSS = `
   outline: none;
 }
 
-/* An X post is X's own embed, which draws its own card, so ours only frames
-   it and leaves a strip at the top for the close button. */
+/* An X post is X's own embed (inside src/x-embed.html), which draws its own
+   card, so ours only frames it and leaves a strip at the top for the close
+   button. color-scheme: normal matches the frame's document, so the frame
+   stays transparent around the embed's rounded corners in dark mode. */
 .lb-card.lb-embed { padding: 44px 6px 6px; }
 .lb-xembed {
   display: block; width: 100%; height: 0; border: 0;
