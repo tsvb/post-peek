@@ -87,6 +87,7 @@
 
   function closePopup() {
     if (!overlay) return;
+    stopEmbed();
     overlay.remove();
     overlay = null;
     document.removeEventListener('keydown', onKey, true);
@@ -607,6 +608,7 @@
         ? 'This post is unavailable (the account may be blocked, deactivated, or taken down).'
         : 'This post is unavailable to embed (it may be from a protected account, age-restricted, or removed).';
     } else if (code === 'LOGGED_IN_ONLY') msg = 'The author has asked that their posts be shown only to people signed in to Bluesky.';
+    else if (code === 'EMBED_TIMEOUT') msg = 'X\'s embed did not load. This site may not allow embedded posts.';
     else if (code === 'HIDDEN_BY_BLUESKY') msg = 'Bluesky\'s moderators have hidden this post.';
     else if (/^HTTP_/.test(code)) msg = `${site} returned an error (${code.replace('HTTP_', 'HTTP ')}).`;
     else if (/Extension context invalidated|receiving end does not exist/i.test(code)) msg = 'Post Peek was updated. Reload this page to keep peeking.';
@@ -614,6 +616,102 @@
       el('div', { text: msg }),
       el('div', {}, extLink(url, `Open on ${site}`, { class: 'lb-open' })),
     ]);
+  }
+
+  // ---------- X: the official embed ----------
+  // X's syndication API now refuses any request that does not come from its
+  // own embed page (signed per load, Origin pinned to platform.twitter.com),
+  // so an X post is shown in that embed page instead of drawn from its data.
+  //
+  // What the frame does and does not reveal:
+  // - credentialless: the frame gets fresh, throwaway storage, so no X cookie
+  //   rides along even if you are signed in to X. (Chrome. Firefox ignores the
+  //   attribute; there, Total Cookie Protection keeps x.com's cookies out of a
+  //   frame on another site.)
+  // - referrerpolicy="no-referrer": X is not told which page you were on.
+  // - sandbox without allow-top-navigation: the embed cannot navigate the page.
+  //   It needs allow-same-origin (its API checks the Origin header) and
+  //   allow-scripts, and links open in new tabs that escape the sandbox.
+  // - The page can tell a post was peeked: the embed posts its height and the
+  //   post id to window.parent with targetOrigin "*", and the frame's URL shows
+  //   in the page's resource timing.
+  const X_EMBED = 'https://platform.twitter.com/embed/Tweet.html';
+  const X_EMBED_ORIGIN = 'https://platform.twitter.com';
+  const X_EMBED_TIMEOUT = 15000;
+  let embedCleanup = null;
+
+  function stopEmbed() {
+    if (embedCleanup) { embedCleanup(); embedCleanup = null; }
+  }
+
+  function darkTheme() {
+    if (settings.theme === 'dark') return true;
+    if (settings.theme === 'light') return false;
+    return window.matchMedia?.('(prefers-color-scheme: dark)').matches || false;
+  }
+
+  // The embed's messages: {"twttr.embed": {method: "twttr.private.<key>", params: [{...}]}},
+  // sometimes sent as a JSON string.
+  function embedMessage(data) {
+    if (typeof data === 'string') { try { data = JSON.parse(data); } catch { return null; } }
+    const m = data?.['twttr.embed'];
+    if (!m || typeof m.method !== 'string') return null;
+    return { method: m.method.replace(/^twttr\.private\./, ''), params: m.params?.[0] || {} };
+  }
+
+  // Puts the embed for ref into card; calls fail(code) if it never shows a post.
+  function showXEmbed(ref, card, fail) {
+    stopEmbed();
+    const url = new URL(X_EMBED);
+    url.searchParams.set('id', ref.id);
+    url.searchParams.set('dnt', 'true');
+    url.searchParams.set('theme', darkTheme() ? 'dark' : 'light');
+    url.searchParams.set('lang', (navigator.language || 'en').split('-')[0]);
+    const frame = el('iframe', {
+      class: 'lb-xembed lb-loading',
+      title: 'Post on X',
+      credentialless: '',
+      referrerpolicy: 'no-referrer',
+      sandbox: 'allow-scripts allow-same-origin allow-popups allow-popups-to-escape-sandbox',
+      scrolling: 'no',
+    });
+    frame.credentialless = true;
+
+    let shown = false;
+    const reveal = () => {
+      if (shown) return;
+      shown = true;
+      clearTimeout(timer);
+      frame.classList.remove('lb-loading');
+      card.querySelector('.lb-status')?.remove();
+    };
+    const onMessage = (e) => {
+      if (e.source !== frame.contentWindow || e.origin !== X_EMBED_ORIGIN) return;
+      const m = embedMessage(e.data);
+      if (!m) return;
+      if (m.method === 'resize') {
+        const h = Number(m.params.height);
+        if (h > 0 && h < 20000) frame.style.height = `${Math.ceil(h)}px`;
+        reveal();
+      } else if (m.method === 'rendered') {
+        reveal();
+      } else if (m.method === 'no_results') {
+        stopEmbed();
+        fail('POST_UNAVAILABLE');
+      }
+    };
+    // No word from the embed at all: blocked by the page's CSP, or X is down.
+    const timer = setTimeout(() => { if (!shown) { stopEmbed(); fail('EMBED_TIMEOUT'); } }, X_EMBED_TIMEOUT);
+    window.addEventListener('message', onMessage);
+    embedCleanup = () => {
+      clearTimeout(timer);
+      window.removeEventListener('message', onMessage);
+      frame.remove();
+    };
+
+    card.classList.add('lb-embed');
+    card.append(frame);
+    frame.src = url.href;
   }
 
   function fetchPost(ref) {
@@ -643,6 +741,16 @@
     close.focus();
 
     const token = ++requestToken;
+    stopEmbed();
+    if (ref.site === 'x') {
+      showXEmbed(ref, card, (code) => {
+        if (!overlay || token !== requestToken) return;
+        card.classList.remove('lb-embed');
+        card.replaceChildren(friendlyError(code, ref), close);
+        close.focus();
+      });
+      return;
+    }
     try {
       const data = await fetchPost(ref);
       if (!overlay || token !== requestToken) return;

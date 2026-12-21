@@ -14,6 +14,8 @@ const read = (p) => fs.readFileSync(path.join(root, p), 'utf8').replace(/\r\n/g,
 const manifest = JSON.parse(read('manifest.json'));
 const pkg = JSON.parse(read('package.json'));
 const contentJs = read('src/content.js');
+// content.js less X's embed, which follows rules of its own.
+const withoutXEmbed = contentJs.replace(sliceFn(contentJs, 'showXEmbed'), '');
 const contentCss = read('src/content.css');
 const backgroundJs = read('src/background.js');
 const { toFirefoxManifest } = require('../scripts/firefox-manifest');
@@ -313,7 +315,8 @@ test('videos play only inside the sandboxed no-referrer frame', () => {
   assert.ok(player.includes('preload="none"'), 'video must not load before play is pressed');
   // allow-same-origin would give the frame the page's origin back, and with it
   // the Origin header this frame exists to avoid.
-  const code = contentJs.replace(/^\s*\/\/.*$/gm, '');
+  // X's embed frame (showXEmbed) has a sandbox of its own, checked below.
+  const code = withoutXEmbed.replace(/^\s*\/\/.*$/gm, '');
   assert.deepStrictEqual(code.match(/allow-[a-z-]+/g), ['allow-scripts'], 'the player sandbox was loosened');
 
   // No <video> may be built any other way. The one createElement('video') is
@@ -401,7 +404,9 @@ test('the frame-focus listener lives only while the popup is open', () => {
   assert.strictEqual((contentJs.match(/addEventListener\('blur'/g) || []).length, 1);
   // Nothing may be learned from the frame by messaging: a message event is
   // one the page can see, and forge.
-  const code = contentJs.replace(/^\s*\/\/.*$/gm, '');
+  // The one exception is X's embed, whose only messages are its height and
+  // whether the post loaded (see the showXEmbed test).
+  const code = withoutXEmbed.replace(/^\s*\/\/.*$/gm, '');
   assert.ok(!/postMessage|addEventListener\('message'|onmessage/.test(code), 'the popup talks to its frames');
 });
 
@@ -417,7 +422,8 @@ test('images load only through the service worker', () => {
   assert.ok(img.includes("send({ type: 'fetchMedia', url: safe })"), 'img() must fetch through the service worker');
   assert.ok(!/src:|setAttribute/.test(img), 'img() gives the image a source of its own');
   // The only source any element is ever given is the proxied data: URL.
-  assert.deepStrictEqual(contentJs.match(/\.src\s*=[^=][^;]*/g), ['.src = data']);
+  // (X's embed frame, the one other source, is checked in the showXEmbed test.)
+  assert.deepStrictEqual(withoutXEmbed.match(/\.src\s*=[^=][^;]*/g), ['.src = data']);
   assert.ok(!/createElement\('img'\)|new Image\(/.test(contentJs), 'an image is created outside img()');
 
   // Behavior: nothing is requested for a host off the allowlist, and the
@@ -837,4 +843,36 @@ test('the changelog has an entry for the shipping version', () => {
     changelog.includes(`## [${manifest.version}]`),
     `CHANGELOG.md has no section for ${manifest.version}`,
   );
+});
+
+// ------------------------------------------------------------- X embed
+
+// X posts are shown in X's own embed page. The frame must carry no cookies, no
+// Referer, and no power over the page, and only the embed may talk to it.
+test('X posts load only in the credentialless, no-referrer embed frame', () => {
+  const fn = sliceFn(contentJs, 'showXEmbed');
+  assert.match(fn, /el\('iframe', \{[^}]*credentialless: ''/, 'the frame must be credentialless');
+  assert.ok(fn.includes('frame.credentialless = true;'));
+  assert.match(fn, /referrerpolicy: 'no-referrer'/, 'the frame must send no Referer');
+  assert.match(fn, /sandbox: 'allow-scripts allow-same-origin allow-popups allow-popups-to-escape-sandbox'/,
+    'the embed sandbox changed');
+  assert.ok(!/allow-top-navigation|allow-forms|allow-modals/.test(contentJs.replace(/^\s*\/\/.*$/gm, '')), 'a frame may navigate or prompt the page');
+  assert.strictEqual(evalExpr(contentJs, /const X_EMBED = ('[^']+');/, 'X_EMBED'), 'https://platform.twitter.com/embed/Tweet.html');
+  // The source is set once, last, after credentialless is in place.
+  assert.deepStrictEqual(fn.match(/\.src\s*=[^=][^;]*/g), ['.src = url.href']);
+  assert.ok(fn.indexOf('frame.src = url.href') > fn.indexOf('card.append(frame)'));
+  // Only the embed's own frame, from X's origin, is listened to.
+  assert.ok(fn.includes('e.source !== frame.contentWindow || e.origin !== X_EMBED_ORIGIN'));
+  assert.ok(fn.includes("window.removeEventListener('message', onMessage)"));
+  assert.ok(extractFn(contentJs, 'closePopup').includes('stopEmbed()'), 'the embed outlives the popup');
+});
+
+test('the embed messages are read, never trusted beyond their height', () => {
+  const embedMessage = new Function(`${extractFn(contentJs, 'embedMessage')}; return embedMessage;`)();
+  const msg = (method, params) => ({ 'twttr.embed': { jsonrpc: '2.0', method, params } });
+  assert.deepStrictEqual(embedMessage(msg('twttr.private.resize', [{ height: 400 }])), { method: 'resize', params: { height: 400 } });
+  assert.deepStrictEqual(embedMessage(JSON.stringify(msg('twttr.private.rendered', [{}]))), { method: 'rendered', params: {} });
+  assert.strictEqual(embedMessage('not json'), null);
+  assert.strictEqual(embedMessage({ other: 1 }), null);
+  assert.strictEqual(embedMessage(msg(42)), null);
 });
