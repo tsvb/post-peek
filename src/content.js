@@ -496,7 +496,7 @@
   // that frame, and the frame answers through the service worker, which
   // delivers to this script by chrome.runtime messaging. The page cannot read
   // or forge those messages. It sees only a frame of the extension's own
-  // origin, behind a URL that changes every session in Chrome.
+  // origin, whose page use_dynamic_url keeps websites from loading themselves.
   const X_EMBED_TIMEOUT = 15000;
   let embedCleanup = null;
   let embedHandler = null; // { n, on(msg) } for the embed now showing

@@ -122,9 +122,10 @@ test('manifest asks for only the declared permissions', () => {
 });
 
 // A web-accessible resource gives any site a chrome-extension:// URL to probe.
-// The one exception is the frame that holds X's embed, behind a dynamic URL
-// (in Chrome, a new one every session) so it cannot be used to detect the
-// extension. Firefox already gives each browser instance a random UUID.
+// The one exception is the frame that holds X's embed, marked use_dynamic_url
+// so websites cannot load it to detect the extension (Chrome 159 refuses a
+// page's request for it, though it still serves it at the fixed extension ID).
+// Firefox already gives each browser instance a random UUID.
 test('the only web-accessible resource is the X embed frame, behind a dynamic URL', () => {
   assert.deepStrictEqual(manifest.web_accessible_resources, [{
     resources: ['src/x-embed.html'],

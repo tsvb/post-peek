@@ -24,15 +24,18 @@ now refuses any request that does not come from X's own embed page, so X posts f
   and only to the top frame of its own tab. An extension frame is also exempt from the
   site's CSP, so sites that forbid frames do not block X posts.
 - `src/x-embed.html` is the extension's first web-accessible resource, declared with
-  `use_dynamic_url` so in Chrome its address changes every session and cannot be used to
-  detect the extension. It checks every parameter in its own URL, since any site may load it.
+  `use_dynamic_url` so websites cannot load it to detect the extension (in Chrome 159 a
+  page's request for it is refused). Chrome still serves it at the extension's fixed ID,
+  though, not a per-session one. It checks every parameter in its own URL, in case a site
+  does load it.
 - Following a quoted post or a "Replying to" link inside the popup now works for Bluesky
   only. On X, those links open in a new tab, as X's embed does everywhere.
 - PRIVACY.md, both store listings and the README describe the embed, including what it
   still lets X learn: Chrome shows any frame the origins of the pages it sits in
   (`location.ancestorOrigins`), so X's embed can learn the domain of the site you are
-  reading, though not the page's address. "Post Peek never tells X which site you were
-  reading" is no longer claimed.
+  reading, though not the page's address, and, from the extension frame's
+  `chrome-extension://` origin in the same list, that the post was opened through Post
+  Peek. "Post Peek never tells X which site you were reading" is no longer claimed.
 
 ### Removed
 

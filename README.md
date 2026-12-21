@@ -51,7 +51,8 @@ Post Peek is not affiliated with X Corp. or with Bluesky.
 - Marks openable links with a small blue dot.
 - Shows X posts as X's own embedded post, in a credentialless, sandboxed frame inside an extension
   page, so no X cookie or Referer is sent and the site you are reading never sees the embed. (X's
-  embed can still learn that site's domain, as embedded posts can anywhere.)
+  embed can still learn that site's domain, as embedded posts can anywhere, and in Chrome that the
+  post was opened through Post Peek.)
 - Renders Bluesky posts itself, from Bluesky's public API: text, photos, video, link cards, quoted
   posts, and reply context. Posts and images are fetched by the extension with no cookies, Referer,
   or Origin naming the page, and video plays in a sandboxed frame, so Bluesky cannot tie a peek to
@@ -59,7 +60,7 @@ Post Peek is not affiliated with X Corp. or with Bluesky.
 - Respects Bluesky authors who hide their posts from logged-out viewers and posts Bluesky's
   moderators have hidden, and keeps media labeled as adult or graphic behind a click.
 - Never scans the page or touches its links. The dot is pure CSS; only the clicked link is inspected.
-- Little for websites to probe: one web-accessible file (the X frame, at an address unique to your browser), no response to clicks a page fakes, and with dots turned off nothing is written to the page. (The dot stylesheet is always present, so a site that goes looking can still tell the extension is installed.)
+- Little for websites to probe: one web-accessible file (the X frame, which websites cannot load themselves), no response to clicks a page fakes, and with dots turned off nothing is written to the page. (The dot stylesheet is always present, so a site that goes looking can still tell the extension is installed.)
 - Bluesky video needs HLS playback, which Firefox does not have built in, so there a Bluesky video
   shows its thumbnail with a link to watch it on Bluesky.
 - Settings stay on your device (local extension storage, never synced).

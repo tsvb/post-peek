@@ -70,7 +70,7 @@ Bluesky posts are fetched anonymously from Bluesky's public API, the one behind 
 
 Bluesky's choices are respected: posts whose authors hide them from logged-out viewers and posts Bluesky's moderators have hidden are not shown, and media labeled adult or graphic stays behind a click and is not fetched until you ask.
 
-The extension never scans the pages you visit or touches their links. The dot marker is pure CSS, only the link you click is inspected, and only clicks you make yourself count. Its one web-accessible file is the frame that holds X's embed, at an address unique to your browser (in Chrome, new every session), and with the dot marker turned off it writes nothing to the page until you open a post. A site that goes looking can still tell the extension is installed, because the dot stylesheet is present on every page.
+The extension never scans the pages you visit or touches their links. The dot marker is pure CSS, only the link you click is inspected, and only clicks you make yourself count. Its one web-accessible file is the frame that holds X's embed, which websites cannot load themselves, and with the dot marker turned off it writes nothing to the page until you open a post. A site that goes looking can still tell the extension is installed, because the dot stylesheet is present on every page.
 
 The extension collects nothing. No analytics, no telemetry, no accounts, no servers of ours. Your only stored data is five settings (on/off, on/off for each of X and Bluesky, dot marker, theme) kept on your device in the browser's local extension storage, never synced.
 

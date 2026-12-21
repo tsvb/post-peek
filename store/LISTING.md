@@ -37,13 +37,13 @@ PRIVACY
 
 Post Peek never sends your cookies or login to X or Bluesky, and you do not need an account on either site.
 
-X posts appear as X's own embedded post, the one websites use, held in a frame of the extension's own. The frame sends no cookies (in Chrome it is credentialless; in Firefox, Total Cookie Protection keeps x.com's cookies out) and no Referer, and it cannot act on the page. X's embed can still learn the domain of the site you are reading, as it can wherever a post is embedded, because the browser shows every frame the origins of the pages it sits in.
+X posts appear as X's own embedded post, the one websites use, held in a frame of the extension's own. The frame sends no cookies (in Chrome it is credentialless; in Firefox, Total Cookie Protection keeps x.com's cookies out) and no Referer, and it cannot act on the page. X's embed can still learn the domain of the site you are reading, as it can wherever a post is embedded, because the browser shows every frame the origins of the pages it sits in. For the same reason, in Chrome it can also see that the post was opened through Post Peek.
 
 Bluesky posts are fetched anonymously from Bluesky's public API, the one behind its own embedded posts, with no credentials and no Referer. Images are fetched by the extension itself rather than by the page, and video plays in a sandboxed frame, so no request to Bluesky carries the address or origin of the page you are on. Video is not fetched until you press play (GIFs, which loop on their own, load with the post).
 
 Bluesky's choices are respected: posts whose authors hide them from logged-out viewers and posts Bluesky's moderators have hidden are not shown, and media labeled adult or graphic stays behind a click and is not fetched until you ask.
 
-The extension never scans the pages you visit or touches their links. The dot marker is pure CSS, only the link you click is inspected, and only clicks you make yourself count. Its one web-accessible file is the frame that holds X's embed, at an address unique to your browser (in Chrome, new every session), and with the dot marker turned off it writes nothing to the page until you open a post. A site that goes looking can still tell the extension is installed, because the dot stylesheet is present on every page.
+The extension never scans the pages you visit or touches their links. The dot marker is pure CSS, only the link you click is inspected, and only clicks you make yourself count. Its one web-accessible file is the frame that holds X's embed, which websites cannot load themselves, and with the dot marker turned off it writes nothing to the page until you open a post. A site that goes looking can still tell the extension is installed, because the dot stylesheet is present on every page.
 
 The extension collects nothing. No analytics, no telemetry, no accounts, no servers of ours. Your only stored data is five settings (on/off, on/off for each of X and Bluesky, dot marker, theme) kept on your device in Chrome's local extension storage, never synced.
 
