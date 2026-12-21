@@ -31,7 +31,7 @@
 <table>
   <tr>
     <td width="50%"><img src="media/shot-links.png" alt="An article with two post links, one to x.com and one to bsky.app, each followed by a small blue dot."></td>
-    <td width="50%"><img src="media/shot-popup.png" alt="The same article with the post open in a popup over the page, showing text, a photo, the date, and a button to open it on its own site (X in this example)."></td>
+    <td width="50%"><img src="media/shot-popup.png" alt="The same article with the X post open in a popup over the page, shown as X's own embedded post: the text, the video's opening frame, the date, and likes and replies."></td>
   </tr>
   <tr>
     <td align="center"><sub><b>A blue dot marks a link Post Peek can open.</b></sub></td>

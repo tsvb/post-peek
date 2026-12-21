@@ -114,8 +114,10 @@ until they are done:
 - Icon: `icons/icon128.png`
 - Screenshots (1280x800), in this order so they read as before and after: `store/screenshot-2.png`
   (dotted links to an X post and a Bluesky post), `store/screenshot-1.png` (the X post open in the
-  popup), `store/screenshot-3.png` (the Bluesky post open in the popup). Regenerate all three with
-  `node store/make-showcase.js`.
+  popup, as X's embed), `store/screenshot-3.png` (the Bluesky post open in the popup).
+  Regenerate all three with `node store/make-showcase.js`, then the README's crops with
+  `node scripts/make-readme-media.js`. X's embed loads live from X, so this needs a network
+  connection, and its like and reply counts are whatever X shows that day.
 - Small promo tile (440x280): `store/promo-small-440x280.png`
 - Marquee promo tile (1400x560): `store/promo-marquee-1400x560.png`
 - Upload package: run `npm run build`, then upload `dist/post-peek-<version>.zip`

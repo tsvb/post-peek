@@ -140,8 +140,8 @@ X posts work again. X's embed service stopped answering anything but X's own emb
 - Screenshots (1280x800), in this order so they read as before and after:
   1. `store/screenshot-2.png`: A small blue dot marks every X and Bluesky post link Post Peek
      can open, so you know before you click.
-  2. `store/screenshot-1.png`: Click a link to an X post and it opens in place: text, media,
-     date, and an Open on X button. Press Esc to close and keep reading.
+  2. `store/screenshot-1.png`: Click a link to an X post and it opens in place, as X's own
+     embedded post. Press Esc to close and keep reading.
   3. `store/screenshot-3.png`: Bluesky posts open the same way, with an Open on Bluesky button.
      No account needed on either site.
 
