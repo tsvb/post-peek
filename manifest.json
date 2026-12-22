@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Post Peek",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "description": "Read one post and leave. Opens X and Bluesky post links in a popup, not the full site. No account, no cookies sent to either.",
   "homepage_url": "https://timvanbenschoten.com/code/post-peek",
   "icons": {
@@ -12,8 +12,6 @@
   },
   "permissions": ["storage"],
   "host_permissions": [
-    "https://cdn.syndication.twimg.com/*",
-    "https://pbs.twimg.com/*",
     "https://public.api.bsky.app/*",
     "https://cdn.bsky.app/*",
     "https://video.bsky.app/*",
@@ -36,6 +34,13 @@
       "css": ["src/content.css"],
       "run_at": "document_start",
       "all_frames": false
+    }
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": ["src/x-embed.html"],
+      "matches": ["http://*/*", "https://*/*"],
+      "use_dynamic_url": true
     }
   ],
   "options_ui": {

@@ -14,10 +14,11 @@
 //   attribute on its own can still tell the extension is installed.)
 // - Runs at document_start so the dot setting is applied before the page
 //   paints, rather than after it has already rendered.
-// - All media is loaded anonymously (no cookies) with no Referer and no Origin
-//   naming the page, so neither X nor Bluesky learns which site you were
+// - Bluesky media is loaded anonymously (no cookies) with no Referer and no
+//   Origin naming the page, so Bluesky does not learn which site you were
 //   reading: images come through the service worker, video plays in a
-//   sandboxed frame.
+//   sandboxed frame. X posts are X's own embed, framed inside an extension
+//   page (see "X: the official embed" below).
 (() => {
   if (window.__postPeekLoaded) return;
   window.__postPeekLoaded = true;
@@ -87,10 +88,13 @@
 
   function closePopup() {
     if (!overlay) return;
+    stopEmbed();
     overlay.remove();
     overlay = null;
     document.removeEventListener('keydown', onKey, true);
     window.removeEventListener('blur', onFrameFocus);
+    clearInterval(focusTimer);
+    focusInFrame = false;
     if (lastFocus && lastFocus.focus) lastFocus.focus();
     lastFocus = null;
   }
@@ -119,6 +123,22 @@
     });
   }
 
+  // Firefox fires no blur at all when the click lands on a part of X's embed
+  // that cannot take focus itself, such as its background, though the frame
+  // gets the focus all the same. So while the popup is open, where focus sits is
+  // also looked at a few times a second, under the same rule: a frame that Tab
+  // has just entered keeps it, and one that a click entered does not.
+  const FOCUS_CHECK = 250;
+  let focusTimer = null, focusInFrame = false;
+
+  function checkFrameFocus() {
+    const inFrame = () => shadow.activeElement?.localName === 'iframe';
+    if (inFrame() && !focusInFrame && performance.now() - lastTab > FOCUS_CHECK + 100) {
+      overlay?.firstElementChild?.focus({ preventScroll: true });
+    }
+    focusInFrame = inFrame();
+  }
+
   function el(tag, attrs = {}, children = []) {
     const n = document.createElement(tag);
     for (const [k, v] of Object.entries(attrs)) {
@@ -132,7 +152,6 @@
   }
 
   const BSKY_LOGO = 'M12 10.8c-1.087-2.114-4.046-6.053-6.798-7.995C2.566.944 1.561 1.266.902 1.565.139 1.908 0 3.08 0 3.768c0 .69.378 5.65.624 6.479.815 2.736 3.713 3.66 6.383 3.364.136-.02.275-.039.415-.056-.138.022-.276.04-.415.056-3.912.58-7.387 2.005-2.83 7.078 5.013 5.19 6.87-1.113 7.823-4.308.953 3.195 2.05 9.271 7.733 4.308 4.267-4.308 1.172-6.498-2.74-7.078a8.741 8.741 0 0 1-.415-.056c.14.017.279.036.415.056 2.67.297 5.568-.628 6.383-3.364.246-.828.624-5.79.624-6.478 0-.69-.139-1.861-.902-2.206-.659-.298-1.664-.62-4.3 1.24C16.046 4.748 13.087 8.687 12 10.8Z';
-  const X_LOGO = 'M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z';
   const BADGE = 'M22.5 12.5c0-1.58-.875-2.95-2.148-3.6.154-.435.238-.905.238-1.4 0-2.21-1.71-3.998-3.818-3.998-.47 0-.92.084-1.336.25C14.818 2.415 13.51 1.5 12 1.5s-2.816.917-3.437 2.25c-.415-.165-.866-.25-1.336-.25-2.11 0-3.818 1.79-3.818 4 0 .494.083.964.237 1.4-1.272.65-2.147 2.018-2.147 3.6 0 1.495.782 2.798 1.942 3.486-.02.17-.032.34-.032.514 0 2.21 1.708 4 3.818 4 .47 0 .92-.086 1.335-.25.62 1.334 1.926 2.25 3.437 2.25 1.512 0 2.818-.916 3.437-2.25.415.163.865.248 1.336.248 2.11 0 3.818-1.79 3.818-4 0-.174-.012-.344-.033-.513 1.158-.687 1.943-1.99 1.943-3.484zm-6.616-3.334l-4.334 6.5c-.145.217-.382.334-.625.334-.143 0-.288-.04-.416-.126l-.115-.094-2.415-2.415c-.293-.293-.293-.768 0-1.06s.768-.294 1.06 0l1.77 1.767 3.825-5.74c.23-.345.696-.436 1.04-.207.346.23.44.696.21 1.04z';
 
   function svg(path, cls) {
@@ -158,16 +177,11 @@
     return el('a', { href: safeHref(href), target: '_blank', rel: 'noopener noreferrer', ...attrs }, children);
   }
 
-  function postUrl(t) {
-    return `https://x.com/${t.user?.screen_name || 'i/web'}/status/${t.id_str}`;
-  }
-
   // Media may only come from the hosts PRIVACY.md names. background.js applies
-  // the same allowlist to the image proxy, less video.twimg.com, which serves
-  // only the video the player's frame loads. Anything else fails closed rather
-  // than quietly contacting a third party.
+  // the same allowlist to the image proxy. Anything else fails closed rather
+  // than quietly contacting a third party. (X media never comes through here:
+  // X posts are X's own embed, which loads its own.)
   const MEDIA_HOSTS = new Set([
-    'pbs.twimg.com', 'video.twimg.com',
     'cdn.bsky.app', 'video.bsky.app', 'video.cdn.bsky.app',
   ]);
 
@@ -202,60 +216,6 @@
     const i = el('img', attrs);
     send({ type: 'fetchMedia', url: safe }).then((data) => { i.src = data; }, () => { /* stays blank */ });
     return i;
-  }
-
-  // X's API returns post text with &, < and > escaped, and counts entity
-  // indices against the escaped text, so this runs on each slice after cutting.
-  function unescapeX(s) {
-    return s.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
-  }
-
-  function renderText(t, cls = 'lb-text') {
-    const chars = Array.from(t.text || '');
-    const range = t.display_text_range || [0, chars.length];
-    const ents = [];
-    const E = t.entities || {};
-    for (const u of E.urls || []) ents.push({ i: u.indices, href: u.expanded_url || u.url, label: u.display_url || u.url });
-    for (const m of E.user_mentions || []) ents.push({ i: m.indices, href: `https://x.com/${m.screen_name}`, label: `@${m.screen_name}` });
-    for (const h of E.hashtags || []) ents.push({ i: h.indices, href: `https://x.com/hashtag/${encodeURIComponent(h.text)}`, label: `#${h.text}` });
-    for (const s of E.symbols || []) ents.push({ i: s.indices, href: `https://x.com/search?q=%24${encodeURIComponent(s.text)}`, label: `$${s.text}` });
-    for (const m of E.media || []) ents.push({ i: m.indices, hide: true });
-    ents.sort((a, b) => a.i[0] - b.i[0]);
-
-    const out = el('div', { class: cls });
-    let pos = range[0], stop = range[1];
-    for (const e of ents) {
-      const [s, end] = e.i;
-      if (s < pos || s >= stop) continue;
-      if (s > pos) out.append(unescapeX(chars.slice(pos, s).join('')));
-      if (!e.hide) out.append(extLink(e.href, e.label));
-      // The API counts display_text_range in UTF-16 units but entity indices
-      // in code points, so after an emoji the trailing media link can straddle
-      // the end of the range. The text then ends where that entity starts.
-      if (end > stop) { pos = stop = s; break; }
-      pos = end;
-    }
-    if (pos < stop) out.append(unescapeX(chars.slice(pos, stop).join('')));
-    // Trim leftover whitespace from removed media links.
-    if (out.lastChild?.nodeType === 3) out.lastChild.textContent = out.lastChild.textContent.replace(/\s+$/, '');
-    return out;
-  }
-
-  function pickVideo(t) {
-    const details = (t.mediaDetails || []).filter((m) => m.type === 'video' || m.type === 'animated_gif');
-    const items = [];
-    for (const d of details) {
-      const vars = (d.video_info?.variants || []).filter((v) => v.content_type === 'video/mp4');
-      vars.sort((a, b) => (b.bitrate || 0) - (a.bitrate || 0));
-      const [w, h] = d.video_info?.aspect_ratio || [];
-      if (vars.length) items.push({ src: vars[0].url, poster: d.media_url_https, gif: d.type === 'animated_gif', aspect: w / h });
-    }
-    if (!items.length && t.video) {
-      const vars = (t.video.variants || []).filter((v) => v.type === 'video/mp4');
-      const [w, h] = t.video.aspectRatio || [];
-      if (vars.length) items.push({ src: vars[vars.length - 1].src, poster: t.video.poster, gif: false, aspect: w / h });
-    }
-    return items;
   }
 
   const attr = (v) => String(v).replace(/&/g, '&amp;').replace(/"/g, '&quot;');
@@ -296,32 +256,6 @@
     return frame;
   }
 
-  function renderMedia(t) {
-    const photos = t.photos || [];
-    const videos = pickVideo(t);
-    const n = photos.length + videos.length;
-    if (!n) return null;
-    const box = el('div', { class: `lb-media n${Math.min(n, 4)}` });
-    for (const v of videos) {
-      const vid = player(v);
-      if (vid) box.append(vid);
-    }
-    for (const p of photos) {
-      box.append(extLink(p.expandedUrl || postUrl(t), img(p.url, { alt: p.accessibilityLabel || '' })));
-    }
-    return box;
-  }
-
-  function renderCard(t) {
-    const bv = t.card?.binding_values;
-    if (!bv) return null;
-    const url = bv.card_url?.string_value || t.entities?.urls?.[0]?.expanded_url;
-    const title = bv.title?.string_value;
-    if (!url || !title) return null;
-    const imgv = bv.summary_photo_image_large?.image_value || bv.thumbnail_image_large?.image_value || bv.photo_image_full_size_large?.image_value;
-    return renderLinkCard(url, title, bv.description?.string_value, imgv?.url, bv.vanity_url?.string_value);
-  }
-
   function renderLinkCard(url, title, desc, image, domain) {
     if (!domain) { try { domain = new URL(url).hostname; } catch { domain = ''; } }
     return extLink(url, [
@@ -350,20 +284,6 @@
     return head;
   }
 
-  function xHead(t, compact) {
-    const u = t.user || {};
-    return renderHead({
-      name: u.name,
-      handle: u.screen_name,
-      avatar: u.profile_image_url_https,
-      profile: `https://x.com/${u.screen_name}`,
-      verified: u.is_blue_verified || u.verified,
-      url: postUrl(t),
-      logo: X_LOGO,
-      site: 'X',
-    }, compact);
-  }
-
   function fmtDate(iso) {
     const d = new Date(iso);
     if (isNaN(d)) return '';
@@ -381,38 +301,6 @@
     box.addEventListener('click', (e) => { if (!e.target.closest('a, button')) open(e); });
     box.addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target === box) open(e); });
     return box;
-  }
-
-  function renderQuote(q) {
-    return quoteBox([xHead(q, true), renderText(q), renderMedia(q)], { site: 'x', id: q.id_str });
-  }
-
-  function renderPost(t) {
-    const parts = [xHead(t, false)];
-    if (t.in_reply_to_screen_name) {
-      const link = extLink(`https://x.com/${t.in_reply_to_screen_name}`, `@${t.in_reply_to_screen_name}`);
-      const parentId = t.parent?.id_str || t.in_reply_to_status_id_str;
-      if (parentId) {
-        link.href = `https://x.com/${t.in_reply_to_screen_name}/status/${parentId}`;
-        link.addEventListener('click', (e) => { e.preventDefault(); showPost({ site: 'x', id: parentId }); });
-      }
-      parts.push(el('div', { class: 'lb-reply' }, ['Replying to ', link]));
-    }
-    parts.push(renderText(t));
-    parts.push(renderMedia(t));
-    if (!t.photos?.length && !t.video) parts.push(renderCard(t));
-    if (t.quoted_tweet) parts.push(renderQuote(t.quoted_tweet));
-
-    const stats = el('div', { class: 'lb-stats' });
-    const likes = fmtNum(t.favorite_count);
-    if (likes != null) stats.append(el('span', { text: `${likes} likes` }));
-    const replies = fmtNum(t.conversation_count);
-    if (replies != null) stats.append(el('span', { text: `${replies} replies` }));
-    parts.push(el('div', { class: 'lb-foot' }, [
-      el('div', { class: 'lb-meta' }, [extLink(postUrl(t), fmtDate(t.created_at)), stats]),
-      extLink(postUrl(t), 'Open on X', { class: 'lb-open' }),
-    ]));
-    return parts;
   }
 
   // ---------- Bluesky ----------
@@ -607,6 +495,9 @@
         ? 'This post is unavailable (the account may be blocked, deactivated, or taken down).'
         : 'This post is unavailable to embed (it may be from a protected account, age-restricted, or removed).';
     } else if (code === 'LOGGED_IN_ONLY') msg = 'The author has asked that their posts be shown only to people signed in to Bluesky.';
+    else if (code === 'EMBED_TIMEOUT') msg = 'X\'s embed did not load.';
+    else if (code === 'EMBED_BLOCKED') msg = 'This website does not allow X\'s embed to be shown on it.';
+    else if (code === 'TIMEOUT') msg = `${site} took too long to answer.`;
     else if (code === 'HIDDEN_BY_BLUESKY') msg = 'Bluesky\'s moderators have hidden this post.';
     else if (/^HTTP_/.test(code)) msg = `${site} returned an error (${code.replace('HTTP_', 'HTTP ')}).`;
     else if (/Extension context invalidated|receiving end does not exist/i.test(code)) msg = 'Post Peek was updated. Reload this page to keep peeking.';
@@ -616,11 +507,100 @@
     ]);
   }
 
+  // ---------- X: the official embed ----------
+  // X's syndication API now refuses any request that does not come from its
+  // own embed page (signed per load, Origin pinned to platform.twitter.com),
+  // so an X post is shown in that embed page instead of drawn from its data.
+  // The embed lives inside an extension page, src/x-embed.html (see the notes
+  // there), so the page you are reading never sees it: the embed talks only to
+  // that frame, and the frame answers through the service worker, which
+  // delivers to this script by chrome.runtime messaging. The page cannot read
+  // or forge those messages. It sees only a frame of the extension's own
+  // origin, whose page use_dynamic_url keeps websites from loading themselves.
+  const X_EMBED_TIMEOUT = 15000;
+  // How long after the frame's load event its page may take to say it started.
+  const X_EMBED_READY_GRACE = 3000;
+  let embedCleanup = null;
+  let embedHandler = null; // { n, on(msg) } for the embed now showing
+
+  function stopEmbed() {
+    if (embedCleanup) { embedCleanup(); embedCleanup = null; }
+  }
+
+  function darkTheme() {
+    if (settings.theme === 'dark') return true;
+    if (settings.theme === 'light') return false;
+    return window.matchMedia?.('(prefers-color-scheme: dark)').matches || false;
+  }
+
+  function embedNonce() {
+    return Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join('');
+  }
+
+  // Puts the embed for ref into card; calls fail(code) if it never shows a post.
+  function showXEmbed(ref, card, fail) {
+    stopEmbed();
+    const n = embedNonce();
+    const lang = (navigator.language || 'en').split('-')[0].toLowerCase();
+    const hash = new URLSearchParams({
+      id: ref.id, n, theme: darkTheme() ? 'dark' : 'light', lang: /^[a-z]{2,3}$/.test(lang) ? lang : 'en',
+    });
+    const frame = el('iframe', { class: 'lb-xembed lb-loading', title: 'Post on X', referrerpolicy: 'no-referrer', scrolling: 'no' });
+
+    let shown = false, ready = false, blocked = null;
+    const reveal = () => {
+      if (shown) return;
+      shown = true;
+      clearTimeout(timer);
+      clearTimeout(blocked);
+      frame.classList.remove('lb-loading');
+      card.querySelector('.lb-status')?.remove();
+    };
+    // Only the event, and for a resize the height, are taken from the message.
+    const on = (msg) => {
+      ready = true;
+      if (msg.event === 'resize') {
+        const h = Number(msg.height);
+        if (h > 0 && h < 20000) frame.style.height = `${Math.ceil(h)}px`;
+        reveal();
+      } else if (msg.event === 'rendered') {
+        reveal();
+      } else if (msg.event === 'no_results') {
+        stopEmbed();
+        fail('POST_UNAVAILABLE');
+      }
+    };
+    // No word from the embed at all: X is down, or blocked by the network.
+    const timer = setTimeout(() => { if (!shown) { stopEmbed(); fail('EMBED_TIMEOUT'); } }, X_EMBED_TIMEOUT);
+    embedHandler = { n, on };
+    embedCleanup = () => {
+      clearTimeout(timer);
+      clearTimeout(blocked);
+      if (embedHandler?.n === n) embedHandler = null;
+      frame.remove();
+    };
+
+    card.classList.add('lb-embed');
+    card.append(frame);
+    // A page with Cross-Origin-Embedder-Policy: require-corp makes Chrome refuse
+    // the extension's frame. The frame still fires load, for the error page put
+    // in its place, but src/x-embed.js never runs. It reports before its own
+    // load event, so silence after one means the frame was refused.
+    frame.addEventListener('load', () => {
+      clearTimeout(blocked);
+      blocked = setTimeout(() => { if (!ready && !shown) { stopEmbed(); fail('EMBED_BLOCKED'); } }, X_EMBED_READY_GRACE);
+    });
+    frame.src = `${chrome.runtime.getURL('src/x-embed.html')}#${hash}`;
+  }
+
+  // Events from the embed's frame, relayed by the service worker.
+  function onRuntimeMessage(msg) {
+    if (msg?.type !== 'xEmbedEvent' || !embedHandler || msg.n !== embedHandler.n) return;
+    embedHandler.on(msg);
+  }
+
   function fetchPost(ref) {
-    const msg = ref.site === 'bsky'
-      ? { type: 'fetchBsky', actor: ref.actor, rkey: ref.rkey }
-      : { type: 'fetchTweet', id: ref.id };
-    return send(msg);
+    return send({ type: 'fetchBsky', actor: ref.actor, rkey: ref.rkey });
   }
 
   let requestToken = 0;
@@ -634,6 +614,7 @@
       shadow.append(overlay);
       document.addEventListener('keydown', onKey, true);
       window.addEventListener('blur', onFrameFocus);
+      focusTimer = setInterval(checkFrameFocus, FOCUS_CHECK);
     }
     const card = el('div', { class: 'lb-card', tabindex: '-1' });
     const close = el('button', { class: 'lb-close', type: 'button', 'aria-label': 'Close', text: '×' });
@@ -643,10 +624,20 @@
     close.focus();
 
     const token = ++requestToken;
+    stopEmbed();
+    if (ref.site === 'x') {
+      showXEmbed(ref, card, (code) => {
+        if (!overlay || token !== requestToken) return;
+        card.classList.remove('lb-embed');
+        card.replaceChildren(friendlyError(code, ref), close);
+        close.focus();
+      });
+      return;
+    }
     try {
       const data = await fetchPost(ref);
       if (!overlay || token !== requestToken) return;
-      const parts = ref.site === 'bsky' ? renderBsky(data) : renderPost(data);
+      const parts = renderBsky(data);
       card.replaceChildren(...parts.filter(Boolean), close);
     } catch (e) {
       if (!overlay || token !== requestToken) return;
@@ -700,6 +691,8 @@
     else delete document.documentElement.dataset.postpeekDots;
     applyTheme();
   }
+  try { chrome.runtime.onMessage.addListener(onRuntimeMessage); } catch { /* runtime unavailable */ }
+
   try {
     // Settings live in local storage only; nothing is synced to a Google account.
     chrome.storage.local.get(settings, (s) => { Object.assign(settings, s); applySettings(); });

@@ -31,7 +31,7 @@
 <table>
   <tr>
     <td width="50%"><img src="media/shot-links.png" alt="An article with two post links, one to x.com and one to bsky.app, each followed by a small blue dot."></td>
-    <td width="50%"><img src="media/shot-popup.png" alt="The same article with the post open in a popup over the page, showing text, a photo, the date, and a button to open it on its own site (X in this example)."></td>
+    <td width="50%"><img src="media/shot-popup.png" alt="The same article with the X post open in a popup over the page, shown as X's own embedded post: the text, the video's opening frame, the date, and likes and replies."></td>
   </tr>
   <tr>
     <td align="center"><sub><b>A blue dot marks a link Post Peek can open.</b></sub></td>
@@ -49,15 +49,21 @@ Post Peek is not affiliated with X Corp. or with Bluesky.
 
 - Opens post links in a popup so you can read just that post and close it.
 - Marks openable links with a small blue dot.
-- Renders text, photos, video, link cards, quoted posts, and reply context.
-- Fetches posts from X's public syndication endpoint, the one behind X's own embedded posts, and from Bluesky's public API.
-- Never sends cookies, a Referer, or an Origin naming the page to X or Bluesky: posts and images are
-  fetched by the extension itself and video plays in a sandboxed frame, so neither site can tie a peek
-  to your account or learn which site you were reading. No account needed.
+- Shows X posts as X's own embedded post, in a credentialless, sandboxed frame inside an extension
+  page, so no Referer is sent and the site you are reading never sees the embed. Your X cookies stay
+  out of it too: always in Chrome, and in Firefox through Total Cookie Protection, which is on by
+  default. (In Chrome, X's embed can still learn that site's domain, as embedded posts can
+  anywhere, and that the post was opened through Post Peek.)
+- X posts cannot be shown on sites that send `Cross-Origin-Embedder-Policy: require-corp`, which
+  refuse embedded frames like this one. The popup links to the post on X instead.
+- Renders Bluesky posts itself, from Bluesky's public API: text, photos, video, link cards, quoted
+  posts, and reply context. Posts and images are fetched by the extension with no cookies, Referer,
+  or Origin naming the page, and video plays in a sandboxed frame, so Bluesky cannot tie a peek to
+  your account or learn which site you were reading. No account needed.
 - Respects Bluesky authors who hide their posts from logged-out viewers and posts Bluesky's
   moderators have hidden, and keeps media labeled as adult or graphic behind a click.
 - Never scans the page or touches its links. The dot is pure CSS; only the clicked link is inspected.
-- Little for websites to probe: no web-accessible resources, no response to clicks a page fakes, and with dots turned off nothing is written to the page. (The dot stylesheet is always present, so a site that goes looking can still tell the extension is installed.)
+- Little for websites to probe: one web-accessible file (the X frame, which websites cannot load themselves), no response to clicks a page fakes, and with dots turned off nothing is written to the page. (The dot stylesheet is always present, so a site that goes looking can still tell the extension is installed.)
 - Bluesky video needs HLS playback, which Firefox does not have built in, so there a Bluesky video
   shows its thumbnail with a link to watch it on Bluesky.
 - Settings stay on your device (local extension storage, never synced).
@@ -130,10 +136,11 @@ addons.mozilla.org.
 ## Layout
 
 - `manifest.json` - MV3 manifest for Chrome. The Firefox manifest is derived from it at build time.
-- `src/background.js` - service worker (event page on Firefox); fetches posts from `cdn.syndication.twimg.com` and `public.api.bsky.app`, and fetches every image the popup shows, so no image request comes from the page.
+- `src/background.js` - service worker (event page on Firefox); fetches Bluesky posts from `public.api.bsky.app` and every image the popup shows, so no image request comes from the page, and relays the X embed's events to the popup.
+- `src/x-embed.html`, `src/x-embed.js` - the extension page that holds X's embed, the only web-accessible resource.
 - `src/content.js` - intercepts clicks on post links and renders the popup inside a closed Shadow DOM, with video in a sandboxed frame.
 - `src/content.css` - dot marker, matched purely on the link's `href`.
-- `src/popup-css.js` - popup stylesheet embedded as a string (so nothing is web-accessible).
+- `src/popup-css.js` - popup stylesheet embedded as a string (so it is not web-accessible).
 - `options/` - settings page (also the toolbar popup).
 - `scripts/` - icon generator, README artwork renderer, zip builder, and the Chrome-to-Firefox manifest rewrite.
 - `test/` - dependency-free tests for the packaging and privacy invariants (`npm test`).

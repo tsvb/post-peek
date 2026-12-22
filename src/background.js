@@ -1,39 +1,15 @@
 // Post Peek
-// Service worker: fetches posts from X's syndication API (the same backend that
-// powers X's embed widgets) and from Bluesky's public AppView. All requests are
-// made with credentials omitted and no Referer, so no cookies are ever sent to
-// either site and neither learns which page you were reading. Fetched posts
-// are held only in memory, for at most five minutes.
-
-const SYNDICATION = 'https://cdn.syndication.twimg.com/tweet-result';
-
-// The syndication endpoint requires a "token" derived from the post id.
-// This is the same derivation used by X's own embed code.
-function tokenFor(id) {
-  return ((Number(id) / 1e15) * Math.PI)
-    .toString(6 ** 2)
-    .replace(/(0+|\.)/g, '');
-}
-
-const FEATURES = [
-  'tfw_timeline_list:',
-  'tfw_follower_count_sunset:true',
-  'tfw_tweet_edit_backend:on',
-  'tfw_refsrc_session:on',
-  'tfw_fosnr_soft_interventions_enabled:on',
-  'tfw_show_birdwatch_pivots_enabled:on',
-  'tfw_show_business_verified_badge:on',
-  'tfw_duplicate_scribes_to_settings:on',
-  'tfw_use_profile_image_shape_enabled:on',
-  'tfw_show_blue_verified_badge:on',
-  'tfw_legacy_timeline_sunset:true',
-  'tfw_show_gov_verified_badge:on',
-  'tfw_show_business_affiliate_badge:on',
-  'tfw_tweet_edit_frontend:on',
-].join(';');
+// Service worker: fetches Bluesky posts from Bluesky's public AppView, with
+// credentials omitted and no Referer, so no cookies are ever sent and Bluesky
+// does not learn which page you were reading. Fetched posts are held only in
+// memory, for at most five minutes. X posts are not fetched here: they are
+// X's own embed, in src/x-embed.html, whose events this worker relays.
 
 const cache = new Map();
 const CACHE_TTL = 5 * 60 * 1000;
+// A stalled connection gives up here, so the popup can say so and link out
+// rather than spin forever.
+const FETCH_TIMEOUT = 15 * 1000;
 
 // Keeps a fetched post for CACHE_TTL and no longer: the entry is dropped when
 // its time is up, not just ignored, unless the worker was shut down first
@@ -43,36 +19,6 @@ function remember(key, data) {
   cache.set(key, entry);
   setTimeout(() => { if (cache.get(key) === entry) cache.delete(key); }, CACHE_TTL);
   return data;
-}
-
-async function fetchTweet(id) {
-  if (!/^\d{1,25}$/.test(id)) throw new Error('POST_NOT_FOUND');
-  const hit = cache.get(id);
-  if (hit && Date.now() - hit.at < CACHE_TTL) return hit.data;
-
-  const url = new URL(SYNDICATION);
-  url.searchParams.set('id', id);
-  url.searchParams.set('lang', 'en');
-  url.searchParams.set('token', tokenFor(id));
-  url.searchParams.set('features', FEATURES);
-
-  const res = await fetch(url.toString(), {
-    credentials: 'omit',
-    referrerPolicy: 'no-referrer',
-    cache: 'no-store',
-    headers: { Accept: 'application/json' },
-  });
-
-  if (res.status === 404) throw new Error('POST_NOT_FOUND');
-  if (!res.ok) throw new Error(`HTTP_${res.status}`);
-
-  const text = await res.text();
-  if (!text) throw new Error('POST_UNAVAILABLE');
-  const data = JSON.parse(text);
-  if (!data || data.__typename === 'TweetTombstone') {
-    throw new Error('POST_UNAVAILABLE');
-  }
-  return remember(id, data);
 }
 
 const BSKY_THREAD = 'https://public.api.bsky.app/xrpc/app.bsky.feed.getPostThread';
@@ -96,8 +42,12 @@ async function fetchBsky(actor, rkey) {
     referrerPolicy: 'no-referrer',
     cache: 'no-store',
     headers: { Accept: 'application/json' },
+    signal: AbortSignal.timeout(FETCH_TIMEOUT),
   });
-  const body = await res.json().catch(() => null);
+  const body = await res.json().catch((e) => {
+    if (e?.name === 'TimeoutError') throw e; // stalled partway, not malformed
+    return null;
+  });
   if (!res.ok) throw new Error(body?.error === 'NotFound' ? 'POST_NOT_FOUND' : `HTTP_${res.status}`);
 
   const thread = body?.thread;
@@ -156,10 +106,9 @@ function toBase64(buf) {
 // the site being read: no cookies, no Referer, and no Origin naming it. Only
 // images, only from the image hosts declared in the manifest, and never written
 // to the browser's disk cache. A response that a redirect took off those hosts
-// is thrown away unread. video.twimg.com is not here: X serves no image from
-// it, and the player's frame loads video without the extension's permissions.
+// is thrown away unread. X has no host here: X posts are X's own embed, which
+// loads its own media.
 const MEDIA_HOSTS = new Set([
-  'pbs.twimg.com',
   'cdn.bsky.app', 'video.bsky.app', 'video.cdn.bsky.app',
 ]);
 const MEDIA_MAX = 20 * 1024 * 1024;
@@ -180,7 +129,12 @@ function sniffImage(buf) {
 async function fetchMedia(url) {
   const u = new URL(url);
   if (u.protocol !== 'https:' || !MEDIA_HOSTS.has(u.hostname)) throw new Error('BAD_HOST');
-  const res = await fetch(u.href, { credentials: 'omit', referrerPolicy: 'no-referrer', cache: 'no-store' });
+  const res = await fetch(u.href, {
+    credentials: 'omit',
+    referrerPolicy: 'no-referrer',
+    cache: 'no-store',
+    signal: AbortSignal.timeout(FETCH_TIMEOUT),
+  });
   if (!res.ok) throw new Error(`HTTP_${res.status}`);
   if (!MEDIA_HOSTS.has(new URL(res.url).hostname)) throw new Error('BAD_HOST');
   const declared = res.headers.get('content-type') || '';
@@ -192,12 +146,40 @@ async function fetchMedia(url) {
   return `data:${type};base64,${toBase64(buf)}`;
 }
 
-chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+// The X embed's frame (src/x-embed.html) reports through here: that it has
+// started, its height and whether the post loaded go to the content script of
+// the tab that holds the frame, and to its top frame only, where the popup is.
+// Nothing else is relayed. Only that extension page may send these: a content
+// script's sender URL is the page it runs on, and content scripts never run on
+// extension pages.
+const X_EMBED_EVENTS = new Set(['ready', 'resize', 'rendered', 'no_results']);
+
+function relayEmbed(msg, sender) {
+  if (sender?.id !== chrome.runtime.id) return false;
+  let from;
+  try { from = new URL(sender.url); } catch { return false; }
+  if (!/^(?:chrome|moz)-extension:$/.test(from.protocol) || from.pathname !== '/src/x-embed.html') return false;
+  const tabId = sender.tab?.id;
+  if (!Number.isInteger(tabId) || tabId < 0) return false;
+  if (!X_EMBED_EVENTS.has(msg.event) || !/^[0-9a-f]{32}$/.test(String(msg.n))) return false;
+  const out = { type: 'xEmbedEvent', n: msg.n, event: msg.event };
+  if (msg.event === 'resize') {
+    const h = Number(msg.height);
+    if (!(h > 0 && h < 20000)) return false;
+    out.height = Math.ceil(h);
+  }
+  chrome.tabs.sendMessage(tabId, out, { frameId: 0 }, () => void chrome.runtime.lastError);
+  return true;
+}
+
+chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  if (msg?.type === 'xEmbedEvent') {
+    sendResponse({ ok: relayEmbed(msg, sender) });
+    return false;
+  }
   (async () => {
     try {
-      if (msg?.type === 'fetchTweet') {
-        sendResponse({ ok: true, data: await fetchTweet(String(msg.id)) });
-      } else if (msg?.type === 'fetchBsky') {
+      if (msg?.type === 'fetchBsky') {
         sendResponse({ ok: true, data: await fetchBsky(String(msg.actor), String(msg.rkey)) });
       } else if (msg?.type === 'fetchMedia') {
         sendResponse({ ok: true, data: await fetchMedia(String(msg.url)) });
@@ -205,7 +187,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
         sendResponse({ ok: false, error: 'UNKNOWN_MESSAGE' });
       }
     } catch (e) {
-      sendResponse({ ok: false, error: e?.message || String(e) });
+      sendResponse({ ok: false, error: e?.name === 'TimeoutError' ? 'TIMEOUT' : e?.message || String(e) });
     }
   })();
   return true; // keep the channel open for the async response

@@ -1,6 +1,6 @@
 # Post Peek Privacy Policy
 
-Last updated: October 4, 2026
+Last updated: December 21, 2026
 
 Post Peek is a browser extension that opens links to x.com, twitter.com and bsky.app posts in a popup so you can read a single post without visiting the full site.
 
@@ -10,24 +10,42 @@ Nothing. Post Peek does not collect, store, transmit, or sell any personal infor
 
 ## What Post Peek does on your behalf
 
-When you click an X post link, the extension requests that post's public content from X's syndication service (`cdn.syndication.twimg.com`), the same service that powers X's embedded posts. Images are loaded from `pbs.twimg.com`. Video is loaded from `video.twimg.com` only if you press play, except for GIFs, which loop on their own and are loaded when the post opens.
+### X posts
+
+When you click an X post link, the popup shows X's own embedded post: the same one websites use when they embed a post, loaded from `platform.twitter.com`. X's embed runs X's code and loads the post, its images and its video from X's servers, as it does on any website. Post Peek does not fetch X posts itself, and has no permission for any X address.
+
+Post Peek holds X's embed in a frame of its own, inside an extension page, and sets that frame up so that X learns as little as possible:
+
+- **No cookies.** In Chrome the frame is "credentialless": it starts with empty, throwaway storage, so none of your X cookies are sent, even if you are signed in to X in the same browser. Firefox does not support credentialless frames; there, Total Cookie Protection, part of Firefox's standard Enhanced Tracking Protection, keeps x.com's cookies out of frames on other sites. If you have turned that protection off, X may receive its cookies.
+- **No Referer.** The frame sends no `Referer` header, so X is not told the address of the page you were reading.
+- **In Chrome, the site's domain may still reach X.** Chrome lets any embedded frame read the origins of the pages it is embedded in (`location.ancestorOrigins`), and Post Peek cannot hide them. X's embed can therefore learn the domain of the site you were reading (for example `https://news.example.com`, not the page's full address), just as it can for any post embedded on that site. The same list holds the origin of Post Peek's own frame, `chrome-extension://` followed by Post Peek's ID, which is the same for everyone who installs it from the Chrome Web Store, so X can also tell that the post was opened through Post Peek. Firefox hides these origins from X's embed: in Firefox 162, where this was tested, each entry in the list reads `null`.
+- **X's embed reports that it was shown.** Like every embedded post, it sends X its own usage events. Post Peek asks it not to track you (the embed's do-not-track option), but X decides what it records.
+- **The frame cannot act on the page.** It is sandboxed: it cannot navigate the tab, and links in it open in a new tab.
+
+X's embed tells Post Peek only how tall the post is and whether it loaded. That passes from the extension page to the popup through the extension itself, never through the website's window, so the website cannot read it.
+
+### Bluesky posts
 
 When you click a Bluesky post link, the extension requests that post's public content from Bluesky's public API (`public.api.bsky.app`), the same unauthenticated service Bluesky's own embedded posts use. Images are loaded from `cdn.bsky.app`. A video's thumbnail is loaded from `video.bsky.app` and `video.cdn.bsky.app` when the post opens, and the video itself only if you press play (a GIF is loaded when the post opens). Media that Bluesky labels as adult or graphic is not requested until you choose to show it. Posts whose authors have asked Bluesky not to show them to logged-out viewers, and posts Bluesky's moderators have hidden, are not displayed.
 
 Every one of these requests is made anonymously:
 
-- No cookies or other credentials are sent, so neither X nor Bluesky can tie the request to an account, even if you are logged in to either site in the same browser.
+- No cookies or other credentials are sent, so Bluesky cannot tie the request to an account, even if you are logged in to Bluesky in the same browser.
 - Nothing in the request names the website you were reading when you clicked the link. No `Referer` header is sent. Images are fetched by the extension itself rather than by the page, and video plays in a sandboxed frame whose requests carry `Origin: null`, so the `Origin` header does not name the site either.
+
+### What both sites still see
 
 Each site still receives the post being requested and the standard connection information any web request carries, such as your IP address and browser version. That information is governed by [X's privacy policy](https://x.com/privacy) or [Bluesky's privacy policy](https://bsky.social/about/support/privacy-policy). If you do not want either site to see your IP address, use a VPN or do not click the link.
 
-Fetched posts are kept in the extension's memory for up to five minutes so that reopening the same post does not repeat the request, and are then discarded. Post Peek writes nothing to disk itself, and it asks the browser not to cache the posts and images it fetches. Video is the exception: it is streamed by the browser's own player, which may keep parts of a video you play in its cache, as it does for video on any site. Clearing your browsing data removes it.
+### What is kept
+
+Bluesky posts are kept in the extension's memory for up to five minutes so that reopening the same post does not repeat the request, and are then discarded. Post Peek writes nothing to disk itself, and it asks the browser not to cache the posts and images it fetches. Two things are the browser's own: video is streamed by the browser's player, which may keep parts of a video you play in its cache, and X's embed is loaded by the browser like any embedded post, so the browser may cache X's scripts and images as it does on any site. Clearing your browsing data removes both.
 
 ## What Post Peek does on the pages you visit
 
 The extension runs on web pages so it can react when you click a post link. It does not scan, read, store, or transmit page content. It only inspects the address of the link you clicked. The dot marker next to openable links is drawn with a stylesheet and does not modify the page's links. It responds only to clicks you make yourself, not to clicks a page generates. The extension does not run inside frames, on x.com, twitter.com or bsky.app, or on local files.
 
-A website can still tell that Post Peek is installed if it looks for it: the stylesheet that draws the dot marker is present on every page, even when dots are turned off.
+A website can still tell that Post Peek is installed if it looks for it: the stylesheet that draws the dot marker is present on every page, even when dots are turned off. While an X post is open, the website can also see that the popup holds a frame of the extension's own page, though not what is inside it. That page (`src/x-embed.html`) is the only file Post Peek makes reachable from websites. Post Peek marks it so that websites cannot load it themselves (`use_dynamic_url`; tested in Chrome 159, where a website's request for it is refused), and in Firefox its address is also different in every browser, so a website cannot use it to check for Post Peek ahead of time.
 
 ## Where your settings live
 
@@ -36,9 +54,9 @@ Your five preferences (whether peeking is enabled, whether it is on for X and fo
 ## Permissions explained
 
 - **storage**: saves your preferences on this device.
-- **Access to `cdn.syndication.twimg.com` and `pbs.twimg.com`**: fetches the X post you clicked and its images. X video comes from `video.twimg.com`, which needs no permission: it plays in a sandboxed frame, like video on any web page.
+- **No access to any X address**: X posts are shown in X's own embed, in a frame, which needs no permission, like an embedded post on any web page.
 - **Access to `public.api.bsky.app`, `cdn.bsky.app`, `video.bsky.app`, and `video.cdn.bsky.app`**: fetches the Bluesky post you clicked, its images and its video thumbnails.
-- **Access to pages you visit**: needed to intercept clicks on post links, mark them with a dot, and show the popup. See the section above for what the extension does and does not do on those pages. You can restrict this to specific sites from the extension's details page in Chrome, or revoke it per site from the extensions button in Firefox. If you do restrict it, keep the hosts above allowed, or posts and their images will not load.
+- **Access to pages you visit**: needed to intercept clicks on post links, mark them with a dot, and show the popup. See the section above for what the extension does and does not do on those pages. You can restrict this to specific sites from the extension's details page in Chrome, or revoke it per site from the extensions button in Firefox. If you do restrict it, keep the Bluesky hosts above allowed, or Bluesky posts and their images will not load.
 
 The Firefox build declares to addons.mozilla.org that it collects no data (`data_collection_permissions: none`), which is the same claim this policy makes.
 

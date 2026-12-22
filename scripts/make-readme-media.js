@@ -14,7 +14,10 @@
 const fs = require('fs');
 const path = require('path');
 const { execFileSync } = require('child_process');
-const CHROME = process.env.CHROME || 'C:/Program Files/Google/Chrome/Application/chrome.exe';
+const CHROME = process.env.CHROME || ({
+  darwin: '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+  win32: 'C:/Program Files/Google/Chrome/Application/chrome.exe',
+}[process.platform] || 'google-chrome');
 // Containers that run as root need --no-sandbox; set CHROME_NO_SANDBOX=1 there.
 const SANDBOX_FLAGS = process.env.CHROME_NO_SANDBOX ? ['--no-sandbox'] : [];
 
@@ -91,9 +94,10 @@ shoot('banner', html, W, H);
 
 // The store screenshots are 1280x800 because the Chrome Web Store requires that
 // size; the page content only fills the top of the frame, so the README uses
-// copies cropped to CROP_H. The store PNGs themselves are left untouched.
+// copies cropped to CROP_H, tall enough to hold X's embed, which ends near
+// y = 650. The store PNGs themselves are left untouched.
 const CROP_W = 1280;
-const CROP_H = 600;
+const CROP_H = 680;
 const crop = (src) => `<!doctype html><html><head><meta charset="utf-8"><style>
 *{box-sizing:border-box}html,body{margin:0;width:${CROP_W}px;height:${CROP_H}px;overflow:hidden}
 img{display:block;width:${CROP_W}px}

@@ -14,13 +14,14 @@ const read = (p) => fs.readFileSync(path.join(root, p), 'utf8').replace(/\r\n/g,
 const manifest = JSON.parse(read('manifest.json'));
 const pkg = JSON.parse(read('package.json'));
 const contentJs = read('src/content.js');
+// content.js less X's embed, which follows rules of its own.
+const withoutXEmbed = contentJs.replace(sliceFn(contentJs, 'showXEmbed'), '');
 const contentCss = read('src/content.css');
 const backgroundJs = read('src/background.js');
 const { toFirefoxManifest } = require('../scripts/firefox-manifest');
 const firefoxManifest = toFirefoxManifest(manifest);
 
 const MEDIA_HOSTS = [
-  'pbs.twimg.com', 'video.twimg.com',
   'cdn.bsky.app', 'video.bsky.app', 'video.cdn.bsky.app',
 ];
 const PREFIXES = ['', 'www.', 'mobile.', 'm.'];
@@ -73,11 +74,16 @@ function sliceFn(src, name) {
 // rather than started, so a test can fire them by hand.
 function loadBackground(fetchStub) {
   const timers = [];
+  const sent = [];
+  const listeners = [];
   const listener = { addListener() {} };
-  const chrome = { runtime: { onMessage: listener, onInstalled: listener } };
+  const chrome = {
+    runtime: { id: 'ext', onMessage: { addListener: (fn) => listeners.push(fn) }, onInstalled: listener },
+    tabs: { sendMessage: (...args) => sent.push(args.slice(0, 3)) },
+  };
   const api = new Function('chrome', 'fetch', 'setTimeout', `${backgroundJs}
-    return { fetchTweet, fetchBsky, fetchMedia, cache, CACHE_TTL };`)(chrome, fetchStub, (fn, ms) => timers.push({ fn, ms }));
-  return { ...api, timers };
+    return { fetchBsky, fetchMedia, relayEmbed, cache, CACHE_TTL };`)(chrome, fetchStub, (fn, ms) => timers.push({ fn, ms }));
+  return { ...api, timers, sent, listeners };
 }
 
 const jsonResponse = (body) => ({
@@ -109,8 +115,6 @@ test('manifest description fits the 132-character limit', () => {
 test('manifest asks for only the declared permissions', () => {
   assert.deepStrictEqual(manifest.permissions, ['storage']);
   assert.deepStrictEqual(manifest.host_permissions.slice().sort(), [
-    'https://cdn.syndication.twimg.com/*',
-    'https://pbs.twimg.com/*',
     'https://public.api.bsky.app/*',
     'https://cdn.bsky.app/*',
     'https://video.bsky.app/*',
@@ -119,8 +123,16 @@ test('manifest asks for only the declared permissions', () => {
 });
 
 // A web-accessible resource gives any site a chrome-extension:// URL to probe.
-test('no web-accessible resources', () => {
-  assert.ok(!('web_accessible_resources' in manifest));
+// The one exception is the frame that holds X's embed, marked use_dynamic_url
+// so websites cannot load it to detect the extension (Chrome 159 refuses a
+// page's request for it, though it still serves it at the fixed extension ID).
+// Firefox already gives each browser instance a random UUID.
+test('the only web-accessible resource is the X embed frame, behind a dynamic URL', () => {
+  assert.deepStrictEqual(manifest.web_accessible_resources, [{
+    resources: ['src/x-embed.html'],
+    matches: ['http://*/*', 'https://*/*'],
+    use_dynamic_url: true,
+  }]);
 });
 
 test('content scripts load popup-css.js first, at document_start', () => {
@@ -145,6 +157,8 @@ test('every file the manifest references exists', () => {
     ...cs.css,
     manifest.options_ui.page,
     manifest.action.default_popup,
+    ...manifest.web_accessible_resources.flatMap((w) => w.resources),
+    'src/x-embed.js',
   ]);
   for (const f of refs) {
     assert.ok(fs.existsSync(path.join(root, f)), `missing ${f}`);
@@ -154,7 +168,8 @@ test('every file the manifest references exists', () => {
 // ---------------------------------------------------------------- firefox
 
 // The Firefox zip is the Chrome zip with only the manifest rewritten, and the
-// rewrite must touch nothing but the background key and the gecko block.
+// rewrite must touch nothing but the background key, the description and the
+// gecko block.
 test('the Firefox manifest differs from Chrome only where Firefox requires', () => {
   assert.deepStrictEqual(firefoxManifest.background, { scripts: [manifest.background.service_worker] });
   assert.ok(!('service_worker' in firefoxManifest.background), 'Firefox has no service workers');
@@ -166,11 +181,18 @@ test('the Firefox manifest differs from Chrome only where Firefox requires', () 
   // AMO requires this for new submissions; "none" is the claim PRIVACY.md makes.
   assert.deepStrictEqual(gecko.data_collection_permissions, { required: ['none'] });
 
+  // Whether X gets its cookies in Firefox depends on a setting of the user's,
+  // so the Firefox description must not promise that it never does.
+  assert.ok(!/cookie/i.test(firefoxManifest.description));
+  assert.ok(firefoxManifest.description.length <= 132);
+
   const rest = { ...firefoxManifest };
   delete rest.background;
   delete rest.browser_specific_settings;
+  delete rest.description;
   const chromeRest = { ...manifest };
   delete chromeRest.background;
+  delete chromeRest.description;
   assert.deepStrictEqual(rest, chromeRest);
 });
 
@@ -395,7 +417,42 @@ test('focus that Tab moved into a video frame stays there', () => {
   assert.strictEqual(other.calls.closed, 1);
 });
 
+// Firefox gives an X embed the focus with no blur event when the click lands on
+// its background, so where focus sits is checked on a timer too.
+test('focus that entered a frame without a blur is found and returned', () => {
+  const run = ({ lastTab = -Infinity } = {}) => {
+    const state = { now: 10000, active: 'button', focused: 0 };
+    const card = { focus: () => { state.focused++; state.active = 'div'; } };
+    const check = new Function('shadow', 'overlay', 'performance', 'lastTab', `
+      const FOCUS_CHECK = 250; let focusInFrame = false;
+      ${extractFn(contentJs, 'checkFrameFocus')}
+      return checkFrameFocus;
+    `)({ get activeElement() { return { localName: state.active }; } }, { firstElementChild: card }, { now: () => state.now }, lastTab);
+    return { state, check };
+  };
+  const clicked = run();
+  clicked.check();
+  assert.strictEqual(clicked.state.focused, 0, 'focus moved though no frame had it');
+  clicked.state.active = 'iframe';
+  clicked.check();
+  assert.strictEqual(clicked.state.focused, 1);
+  clicked.state.active = 'iframe'; // a second click
+  clicked.check();
+  assert.strictEqual(clicked.state.focused, 2);
+
+  // Tab put it there: it stays, for as long as it is in the frame.
+  const tabbed = run({ lastTab: 9900 });
+  tabbed.state.active = 'iframe';
+  tabbed.check();
+  tabbed.state.now = 20000;
+  tabbed.check();
+  assert.strictEqual(tabbed.state.focused, 0, 'the frame must stay reachable by keyboard');
+});
+
 test('the frame-focus listener lives only while the popup is open', () => {
+  assert.ok(sliceFn(contentJs, 'showPost').includes('focusTimer = setInterval(checkFrameFocus, FOCUS_CHECK)'));
+  assert.ok(extractFn(contentJs, 'closePopup').includes('clearInterval(focusTimer)'));
+  assert.strictEqual((contentJs.match(/setInterval\(/g) || []).length, 1);
   assert.ok(sliceFn(contentJs, 'showPost').includes("window.addEventListener('blur', onFrameFocus)"));
   assert.ok(extractFn(contentJs, 'closePopup').includes("window.removeEventListener('blur', onFrameFocus)"));
   assert.strictEqual((contentJs.match(/addEventListener\('blur'/g) || []).length, 1);
@@ -417,7 +474,8 @@ test('images load only through the service worker', () => {
   assert.ok(img.includes("send({ type: 'fetchMedia', url: safe })"), 'img() must fetch through the service worker');
   assert.ok(!/src:|setAttribute/.test(img), 'img() gives the image a source of its own');
   // The only source any element is ever given is the proxied data: URL.
-  assert.deepStrictEqual(contentJs.match(/\.src\s*=[^=][^;]*/g), ['.src = data']);
+  // (X's embed frame, the one other source, is checked in the showXEmbed test.)
+  assert.deepStrictEqual(withoutXEmbed.match(/\.src\s*=[^=][^;]*/g), ['.src = data']);
   assert.ok(!/createElement\('img'\)|new Image\(/.test(contentJs), 'an image is created outside img()');
 
   // Behavior: nothing is requested for a host off the allowlist, and the
@@ -433,8 +491,8 @@ test('images load only through the service worker', () => {
     return { fn, sent, node };
   };
   const ok = run(Promise.resolve('data:image/png;base64,AAAA'));
-  assert.strictEqual(ok.fn('https://pbs.twimg.com/media/a.jpg'), ok.node);
-  assert.deepStrictEqual(ok.sent, [{ type: 'fetchMedia', url: 'https://pbs.twimg.com/media/a.jpg' }]);
+  assert.strictEqual(ok.fn('https://cdn.bsky.app/img/a.jpg'), ok.node);
+  assert.deepStrictEqual(ok.sent, [{ type: 'fetchMedia', url: 'https://cdn.bsky.app/img/a.jpg' }]);
   assert.ok(!('src' in ok.node), 'the image has a source before the service worker answered');
   const bad = run(Promise.resolve('x'));
   assert.deepStrictEqual(bad.fn('https://evil.com/a.jpg'), { tag: 'span' });
@@ -569,32 +627,6 @@ test('the popup host is re-attached if the page dropped it', () => {
 
 // ------------------------------------------------------------------- text
 
-test('X post text is unescaped after it is cut', () => {
-  const unescapeX = new Function(`${extractFn(contentJs, 'unescapeX')}; return unescapeX;`)();
-  assert.strictEqual(unescapeX('R&amp;D &lt;3 a &gt; b'), 'R&D <3 a > b');
-  assert.strictEqual(unescapeX('&amp;lt;'), '&lt;', 'text must be unescaped once, not twice');
-  // Entity indices count the escaped text, so slices are cut first.
-  const renderText = extractFn(contentJs, 'renderText');
-  assert.strictEqual((renderText.match(/out\.append\(unescapeX\(chars\.slice\(/g) || []).length, 2);
-});
-
-// Seen on a real post: display_text_range is in UTF-16 units, entity indices
-// in code points, so the hidden media link straddled the end of the range and
-// its first characters (" h" of " https://t.co/...") leaked into the text.
-test('X text ends at a media link that straddles the display range', () => {
-  const node = () => ({ parts: [], append(x) { this.parts.push(x); }, get lastChild() { return null; } });
-  const renderText = new Function('el', 'extLink', 'unescapeX', `${sliceFn(contentJs, 'renderText')}; return renderText;`)(
-    node, (href, label) => ({ label }), (s) => s,
-  );
-  const text = 'Hey 👑 you https://t.co/abcdefghij';
-  const start = Array.from(text).indexOf('h', 5); // code points
-  const out = renderText({ text, display_text_range: [0, start + 2], entities: { media: [{ indices: [start, Array.from(text).length] }] } });
-  assert.deepStrictEqual(out.parts, ['Hey 👑 you ']);
-  // An entity wholly past the range is still just left out.
-  const plain = renderText({ text: 'ab https://t.co/x', display_text_range: [0, 2], entities: { media: [{ indices: [3, 17] }] } });
-  assert.deepStrictEqual(plain.parts, ['ab']);
-});
-
 test('Bluesky link text naming another site is detected', () => {
   const namedHost = new Function(`${extractFn(contentJs, 'namedHost')}; return namedHost;`)();
   assert.strictEqual(namedHost('example.com/a/long/pa...'), 'example.com');
@@ -610,19 +642,18 @@ test('media is restricted to the declared hosts', () => {
   assert.deepStrictEqual([...guards.MEDIA_HOSTS].sort(), MEDIA_HOSTS.slice().sort());
 
   for (const url of [
-    'https://pbs.twimg.com/media/a.jpg',
-    'https://video.twimg.com/v/a.mp4',
     'https://cdn.bsky.app/img/avatar/plain/did:plc:a/b',
     'https://video.bsky.app/watch/did%3Aplc%3Aa/b/playlist.m3u8',
   ]) assert.ok(guards.safeMediaUrl(url), `should allow ${url}`);
 
   for (const url of [
-    'http://pbs.twimg.com/media/a.jpg',      // must be https
-    'https://abs.twimg.com/a.png',           // dropped from host_permissions
+    'http://cdn.bsky.app/img/a.jpg',         // must be https
+    'https://pbs.twimg.com/media/a.jpg',     // X media: the embed loads its own
+    'https://video.twimg.com/v/a.mp4',
     'https://evil.com/a.jpg',
-    'https://pbs.twimg.com.evil.com/a.jpg',  // suffix trick
+    'https://cdn.bsky.app.evil.com/a.jpg',   // suffix trick
     'https://bsky.app/img/a.jpg',            // not a media host
-    'https://evil.com/?x=pbs.twimg.com',
+    'https://evil.com/?x=cdn.bsky.app',
     'data:image/png;base64,AAAA',
     'javascript:alert(1)',
     undefined,
@@ -640,16 +671,16 @@ test('links allow any http(s) target but no other scheme', () => {
 // ---------------------------------------------------------------- service worker
 
 // The proxy only ever fetches images, and the manifest asks for exactly its
-// hosts plus the two that serve posts. video.twimg.com is in neither: the
-// player's frame loads X video with no help from the extension.
-test('the proxy enforces the same allowlist, less the video-only host', () => {
+// hosts plus the one that serves Bluesky posts. X needs no host permission:
+// its posts are X's own embed, framed in an extension page.
+test('the proxy enforces the same allowlist as the popup', () => {
   const bg = evalExpr(
     backgroundJs,
     /const MEDIA_HOSTS = new Set\((\[[^\]]*\])\)/,
     'background MEDIA_HOSTS',
   );
-  assert.deepStrictEqual(bg.slice().sort(), MEDIA_HOSTS.filter((h) => h !== 'video.twimg.com').sort());
-  const apis = ['cdn.syndication.twimg.com', 'public.api.bsky.app'];
+  assert.deepStrictEqual(bg.slice().sort(), MEDIA_HOSTS.slice().sort());
+  const apis = ['public.api.bsky.app'];
   assert.deepStrictEqual(
     manifest.host_permissions.map((p) => new URL(p.replace('/*', '/')).hostname).sort(),
     [...bg, ...apis].sort(),
@@ -752,34 +783,27 @@ test('cached posts are evicted when they expire', async () => {
   assert.strictEqual((backgroundJs.match(/cache\.set\(/g) || []).length, 1);
 });
 
-test('an X post id that is not a number is never requested', async () => {
-  let requests = 0;
-  const bg = loadBackground(async () => { requests++; return jsonResponse({}); });
-  for (const id of ['', 'abc', '20?x=1', 'bsky:did:plc:a/1', '1'.repeat(26)]) {
-    await assert.rejects(bg.fetchTweet(id), /POST_NOT_FOUND/);
-  }
-  assert.strictEqual(requests, 0);
-});
-
 test('the media proxy returns only images, from the allowlist, uncached', async () => {
   const image = (url, type = 'image/jpeg') => ({
     ok: true, status: 200, url, headers: { get: () => type }, arrayBuffer: async () => new Uint8Array([1, 2, 3]).buffer,
   });
   const seen = [];
   const bg = loadBackground(async (url, init) => { seen.push({ url, init }); return image(url); });
-  assert.strictEqual(await bg.fetchMedia('https://pbs.twimg.com/media/a.jpg'), 'data:image/jpeg;base64,AQID');
-  assert.deepStrictEqual(seen[0].init, { credentials: 'omit', referrerPolicy: 'no-referrer', cache: 'no-store' });
+  assert.strictEqual(await bg.fetchMedia('https://cdn.bsky.app/img/a.jpg'), 'data:image/jpeg;base64,AQID');
+  const { signal, ...init } = seen[0].init;
+  assert.deepStrictEqual(init, { credentials: 'omit', referrerPolicy: 'no-referrer', cache: 'no-store' });
+  assert.ok(signal instanceof AbortSignal, 'the request has no time limit');
 
   await assert.rejects(bg.fetchMedia('https://evil.com/a.jpg'), /BAD_HOST/);
   assert.strictEqual(seen.length, 1, 'a host off the allowlist was contacted');
   const redirected = loadBackground(async () => image('https://evil.com/a.jpg'));
-  await assert.rejects(redirected.fetchMedia('https://pbs.twimg.com/media/a.jpg'), /BAD_HOST/);
+  await assert.rejects(redirected.fetchMedia('https://cdn.bsky.app/img/a.jpg'), /BAD_HOST/);
   const video = loadBackground(async (url) => image(url, 'video/mp4'));
   await assert.rejects(video.fetchMedia('https://video.bsky.app/a.mp4'), /NOT_AN_IMAGE/);
-  // X video is loaded by the player's frame, never by the proxy.
-  await assert.rejects(bg.fetchMedia('https://video.twimg.com/a.mp4'), /BAD_HOST/);
+  // X media is loaded by X's embed, never by the proxy.
+  await assert.rejects(bg.fetchMedia('https://pbs.twimg.com/media/a.jpg'), /BAD_HOST/);
   const huge = loadBackground(async (url) => ({ ...image(url), headers: { get: (h) => (h === 'content-length' ? String(21 * 1024 * 1024) : 'image/jpeg') } }));
-  await assert.rejects(huge.fetchMedia('https://pbs.twimg.com/media/a.jpg'), /TOO_LARGE/);
+  await assert.rejects(huge.fetchMedia('https://cdn.bsky.app/img/a.jpg'), /TOO_LARGE/);
 
   // video.cdn.bsky.app serves JPEG thumbnails as application/octet-stream, so
   // a mislabeled image is recognized by its first bytes, and only by those.
@@ -789,6 +813,22 @@ test('the media proxy returns only images, from the allowlist, uncached', async 
   assert.match(await mislabeled.fetchMedia('https://video.cdn.bsky.app/t.jpg'), /^data:image\/jpeg;base64,/);
   const junk = loadBackground(async (url) => image(url, 'application/octet-stream'));
   await assert.rejects(junk.fetchMedia('https://video.cdn.bsky.app/t.jpg'), /NOT_AN_IMAGE/);
+});
+
+// A stalled connection must end in a message with a link, not a spinner.
+test('a stalled Bluesky request ends as a timeout, wherever it stalls', async () => {
+  const timeout = () => Promise.reject(new DOMException('timed out', 'TimeoutError'));
+  const ask = (fetchStub) => new Promise((resolve) => {
+    loadBackground(fetchStub).listeners[0]({ type: 'fetchBsky', actor: 'a.test', rkey: '1' }, {}, resolve);
+  });
+  assert.deepStrictEqual(await ask(timeout), { ok: false, error: 'TIMEOUT' });
+  assert.deepStrictEqual(await ask(async () => ({ ok: true, status: 200, json: timeout })), { ok: false, error: 'TIMEOUT' });
+  // A body that is merely malformed is still an unavailable post.
+  const malformed = async () => ({ ok: true, status: 200, json: async () => { throw new SyntaxError('bad'); } });
+  assert.deepStrictEqual(await ask(malformed), { ok: false, error: 'POST_UNAVAILABLE' });
+  const count = (re) => (backgroundJs.match(re) || []).length;
+  assert.strictEqual(count(/signal: AbortSignal\.timeout\(FETCH_TIMEOUT\)/g), count(/\bfetch\(/g), 'a fetch has no time limit');
+  assert.ok(contentJs.includes("code === 'TIMEOUT'"), 'the popup has no message for a timeout');
 });
 
 test('settings live in local storage, sync only for the one-time migration', () => {
@@ -801,7 +841,7 @@ test('settings live in local storage, sync only for the one-time migration', () 
 test('every request is made without cookies, a Referer or the disk cache', () => {
   const count = (re) => (backgroundJs.match(re) || []).length;
   const fetches = count(/\bfetch\(/g);
-  assert.ok(fetches >= 3, 'expected at least the X post, Bluesky post and media fetches');
+  assert.ok(fetches >= 2, 'expected at least the Bluesky post and media fetches');
   // Every fetch in the service worker must carry both options, so a new one
   // cannot be added without them.
   assert.strictEqual(count(/credentials: 'omit'/g), fetches, 'a fetch is missing credentials: omit');
@@ -837,4 +877,140 @@ test('the changelog has an entry for the shipping version', () => {
     changelog.includes(`## [${manifest.version}]`),
     `CHANGELOG.md has no section for ${manifest.version}`,
   );
+});
+
+// ------------------------------------------------------------- X embed
+
+const xEmbedJs = read('src/x-embed.js');
+const xEmbed = require('../src/x-embed.js');
+
+// The popup frames only the extension's own page; nothing about the post goes
+// through the site's window, and the site can neither read nor forge it.
+test('the popup frames X posts only through the extension page', () => {
+  const fn = sliceFn(contentJs, 'showXEmbed');
+  assert.deepStrictEqual(fn.match(/\.src\s*=[^=][^;]*/g), [".src = `${chrome.runtime.getURL('src/x-embed.html')}#${hash}`"]);
+  assert.ok(fn.indexOf('frame.src =') > fn.indexOf('card.append(frame)'));
+  assert.ok(!/platform\.twitter\.com/.test(contentJs.replace(/^\s*\/\/.*$/gm, '')), 'content.js loads X directly');
+  // Events come by runtime messaging, and only for the embed now showing.
+  assert.ok(extractFn(contentJs, 'onRuntimeMessage').includes('msg.n !== embedHandler.n'));
+  assert.ok(extractFn(contentJs, 'closePopup').includes('stopEmbed()'), 'the embed outlives the popup');
+  const nonce = new Function(`const crypto = globalThis.crypto; ${extractFn(contentJs, 'embedNonce')}; return embedNonce;`)();
+  assert.match(nonce(), /^[0-9a-f]{32}$/);
+});
+
+test('the embed frame is credentialless, sends no Referer and cannot navigate the tab', () => {
+  const code = xEmbedJs.replace(/^\s*\/\/.*$/gm, '');
+  assert.ok(code.includes("frame.setAttribute('credentialless', '');"));
+  assert.ok(code.includes('frame.credentialless = true;'));
+  assert.ok(code.includes("frame.setAttribute('referrerpolicy', 'no-referrer');"));
+  assert.ok(code.includes("frame.setAttribute('sandbox', 'allow-scripts allow-same-origin allow-popups allow-popups-to-escape-sandbox');"));
+  assert.ok(!/allow-top-navigation|allow-forms|allow-modals/.test(code), 'the embed may navigate or prompt');
+  assert.ok(read('src/x-embed.html').includes('<meta name="referrer" content="no-referrer">'));
+  // The source is set once, last, after credentialless is in place.
+  assert.deepStrictEqual(code.match(/\.src\s*=[^=][^;]*/g), ['.src = url.href']);
+  assert.ok(code.indexOf('frame.src = url.href') > code.indexOf("setAttribute('credentialless'"));
+  assert.ok(code.includes("const X_EMBED = 'https://platform.twitter.com/embed/Tweet.html';"));
+  // Only the embed's own frame, from X's origin, is listened to.
+  assert.ok(code.includes('e.source !== frame.contentWindow || e.origin !== X_EMBED_ORIGIN'));
+  assert.ok(!/postMessage/.test(code), 'the frame talks to its parent');
+});
+
+// Any site may load a web-accessible page, so its URL is untrusted input.
+test('the embed frame accepts only well-formed parameters', () => {
+  const n = 'a'.repeat(32);
+  assert.deepStrictEqual(xEmbed.readParams(`#id=20&n=${n}&theme=dark&lang=en`), { id: '20', n, theme: 'dark', lang: 'en' });
+  for (const bad of [
+    `#id=20x&n=${n}&theme=dark&lang=en`,
+    `#id=20&n=short&theme=dark&lang=en`,
+    `#id=20&n=${n}&theme=blue&lang=en`,
+    `#id=20&n=${n}&theme=dark&lang=en-US`,
+    `#n=${n}&theme=dark&lang=en`,
+    '',
+  ]) assert.strictEqual(xEmbed.readParams(bad), null, bad);
+});
+
+test('the embed messages are read, never trusted beyond their height', () => {
+  const { embedMessage } = xEmbed;
+  const msg = (method, params) => ({ 'twttr.embed': { jsonrpc: '2.0', method, params } });
+  assert.deepStrictEqual(embedMessage(msg('twttr.private.resize', [{ height: 400 }])), { method: 'resize', params: { height: 400 } });
+  assert.deepStrictEqual(embedMessage(JSON.stringify(msg('twttr.private.rendered', [{}]))), { method: 'rendered', params: {} });
+  assert.strictEqual(embedMessage('not json'), null);
+  assert.strictEqual(embedMessage({ other: 1 }), null);
+  assert.strictEqual(embedMessage(msg(42)), null);
+});
+
+test('the service worker relays embed events only from the embed frame, to its tab', () => {
+  const bg = loadBackground(async () => { throw new Error('no fetch'); });
+  const n = 'b'.repeat(32);
+  const frame = { id: 'ext', url: 'chrome-extension://dyn/src/x-embed.html#id=20', tab: { id: 7 }, frameId: 3 };
+  assert.strictEqual(bg.relayEmbed({ event: 'resize', n, height: 224.5, extra: 'x' }, frame), true);
+  assert.deepStrictEqual(bg.sent.pop(), [7, { type: 'xEmbedEvent', n, event: 'resize', height: 225 }, { frameId: 0 }]);
+  assert.strictEqual(bg.relayEmbed({ event: 'no_results', n }, { ...frame, url: 'moz-extension://u/src/x-embed.html' }), true);
+  assert.deepStrictEqual(bg.sent.pop()[1], { type: 'xEmbedEvent', n, event: 'no_results' });
+  assert.strictEqual(bg.relayEmbed({ event: 'ready', n }, frame), true);
+  assert.deepStrictEqual(bg.sent.pop()[1], { type: 'xEmbedEvent', n, event: 'ready' });
+  for (const [msg, sender] of [
+    [{ event: 'resize', n, height: 10 }, { ...frame, url: 'https://evil.example/src/x-embed.html' }], // a content script
+    [{ event: 'resize', n, height: 10 }, { ...frame, id: 'other' }],
+    [{ event: 'resize', n, height: 10 }, { ...frame, url: 'chrome-extension://dyn/options/options.html' }],
+    [{ event: 'resize', n, height: 10 }, { ...frame, tab: undefined }],
+    [{ event: 'resize', n, height: -1 }, frame],
+    [{ event: 'click', n }, frame],
+    [{ event: 'rendered', n: 'nope' }, frame],
+  ]) assert.strictEqual(bg.relayEmbed(msg, sender), false, JSON.stringify([msg, sender.url]));
+  assert.strictEqual(bg.sent.length, 0);
+});
+
+// The real showXEmbed, with a frame and timers a test can drive by hand.
+function embedHarness() {
+  const timers = new Map();
+  let nextTimer = 0;
+  const failed = [];
+  const frame = {
+    style: {}, classList: { remove() {} }, removed: false,
+    addEventListener(type, fn) { this[`on${type}`] = fn; },
+    remove() { this.removed = true; },
+  };
+  const card = { classList: { add() {} }, append() {}, querySelector: () => null };
+  const api = new Function('el', 'chrome', 'setTimeout', 'clearTimeout', 'navigator', 'darkTheme', 'embedNonce', `
+    let embedCleanup = null, embedHandler = null;
+    ${contentJs.match(/const X_EMBED_TIMEOUT = \d+;/)[0]}
+    ${contentJs.match(/const X_EMBED_READY_GRACE = \d+;/)[0]}
+    ${extractFn(contentJs, 'stopEmbed')}
+    ${sliceFn(contentJs, 'showXEmbed')}
+    return { showXEmbed, event: (msg) => embedHandler?.on(msg), X_EMBED_TIMEOUT, X_EMBED_READY_GRACE };
+  `)(() => frame, { runtime: { getURL: (p) => p } }, (fn, ms) => { timers.set(++nextTimer, { fn, ms }); return nextTimer; },
+    (id) => timers.delete(id), { language: 'en' }, () => false, () => 'c'.repeat(32));
+  api.showXEmbed({ id: '20' }, card, (code) => failed.push(code));
+  const fire = (ms) => { for (const [id, t] of [...timers]) if (t.ms === ms) { timers.delete(id); t.fn(); } };
+  return { ...api, frame, failed, timers, fire };
+}
+
+// A page with Cross-Origin-Embedder-Policy: require-corp has Chrome put an
+// error page in the frame. It fires load like any other, but reports nothing.
+test('a frame the page refuses fails soon after it loads', () => {
+  const refused = embedHarness();
+  refused.fire(refused.X_EMBED_READY_GRACE);
+  assert.deepStrictEqual(refused.failed, [], 'failed before the frame loaded');
+  refused.frame.onload();
+  refused.fire(refused.X_EMBED_READY_GRACE);
+  assert.deepStrictEqual(refused.failed, ['EMBED_BLOCKED']);
+  assert.ok(refused.frame.removed);
+  assert.strictEqual(refused.timers.size, 0, 'a timer outlived the embed');
+  assert.ok(contentJs.includes("code === 'EMBED_BLOCKED'"), 'the popup has no message for it');
+
+  // A page that did start gets the full time to show the post.
+  const slow = embedHarness();
+  slow.event({ event: 'ready' });
+  slow.frame.onload();
+  slow.fire(slow.X_EMBED_READY_GRACE);
+  assert.deepStrictEqual(slow.failed, []);
+  slow.fire(slow.X_EMBED_TIMEOUT);
+  assert.deepStrictEqual(slow.failed, ['EMBED_TIMEOUT']);
+
+  const shown = embedHarness();
+  shown.frame.onload();
+  shown.event({ event: 'resize', height: 200 });
+  assert.strictEqual(shown.timers.size, 0, 'a post that is showing can still time out');
+  assert.deepStrictEqual(shown.failed, []);
 });

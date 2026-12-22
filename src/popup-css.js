@@ -69,6 +69,23 @@ var POST_PEEK_CSS = `
   outline: none;
 }
 
+/* An X post is X's own embed (inside src/x-embed.html), which draws its own
+   card, so ours only frames it and leaves a strip at the top for the close
+   button. color-scheme: normal matches the frame's document, so the frame
+   stays transparent around the embed's rounded corners in dark mode. */
+.lb-card.lb-embed { padding: 44px 6px 6px; }
+.lb-xembed {
+  display: block; width: 100%; height: 0; border: 0;
+  color-scheme: normal !important; background: transparent;
+}
+/* Laid out at full width but out of sight until the embed reports its height.
+   Transparent rather than visibility: hidden, which Chrome may treat as a cue
+   to stop rendering a cross-origin frame, so the embed would never measure. */
+.lb-xembed.lb-loading {
+  position: absolute; left: 6px; top: 44px; width: calc(100% - 12px);
+  height: 600px; opacity: 0; pointer-events: none;
+}
+
 .lb-head { display: flex; align-items: center; gap: 10px; }
 .lb-avatar {
   width: 44px; height: 44px; border-radius: 50%;

@@ -11,14 +11,19 @@
 //   understands data_collection_permissions (web-ext lint warns below it).
 //   It is also past Firefox 127, where MV3 host permissions became install-time
 //   grants instead of an opt-in the user had to find in about:addons.
+// - A description without the cookie claim. Chrome's credentialless frame keeps X
+//   cookies out always; Firefox relies on Total Cookie Protection, which a user
+//   can turn off (see PRIVACY.md).
 const GECKO_ID = 'post-peek@timvbs.com';
 const STRICT_MIN_VERSION = '140.0';
+const DESCRIPTION = 'Read one post and leave. Opens X and Bluesky post links in a popup, not the full site. No account needed.';
 
 function toFirefoxManifest(chromeManifest) {
   const m = JSON.parse(JSON.stringify(chromeManifest));
   const worker = m.background?.service_worker;
   if (!worker) throw new Error('expected background.service_worker in the Chrome manifest');
   m.background = { scripts: [worker] };
+  m.description = DESCRIPTION;
   m.browser_specific_settings = {
     gecko: {
       id: GECKO_ID,
