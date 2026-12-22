@@ -20,7 +20,7 @@ now refuses any request that does not come from X's own embed page, so X posts f
   you are reading. The embed posts its height and the post id to its parent, and its
   address would show in the parent's resource timing; with the extension page as its
   parent, the site sees neither. The page reports to the popup through the service
-  worker, which relays only resize, rendered and no_results events, only from that page,
+  worker, which relays only ready, resize, rendered and no_results events, only from that page,
   and only to the top frame of its own tab. An extension frame is also exempt from the
   site's CSP, so sites that forbid frames do not block X posts.
 - `src/x-embed.html` is the extension's first web-accessible resource, declared with
@@ -36,6 +36,24 @@ now refuses any request that does not come from X's own embed page, so X posts f
   reading, though not the page's address, and, from the extension frame's
   `chrome-extension://` origin in the same list, that the post was opened through Post
   Peek. "Post Peek never tells X which site you were reading" is no longer claimed.
+  Firefox hides those origins (tested in Firefox 162).
+- The Firefox build's description, the Firefox listing and the settings popup no longer say
+  that cookies are never sent: in Firefox that rests on Total Cookie Protection, which a
+  user can turn off.
+
+### Fixed
+
+- A stalled connection to Bluesky left the popup on "Peeking…" for good. Requests now give
+  up after 15 seconds, and the popup says so and links to the post.
+- In Firefox, Esc did not close the popup after a click on the background of X's embed: the
+  click moved focus into the frame without the blur event the popup watches for.
+
+### Known limits
+
+- X posts cannot be shown on sites that send `Cross-Origin-Embedder-Policy: require-corp`.
+  Chrome refuses the extension's frame there, and the popup says so within a few seconds.
+  Firefox refuses X's frame inside it, which shows as "X's embed did not load" after 15
+  seconds. Both link to the post on X.
 
 ### Removed
 

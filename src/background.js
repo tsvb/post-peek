@@ -7,6 +7,9 @@
 
 const cache = new Map();
 const CACHE_TTL = 5 * 60 * 1000;
+// A stalled connection gives up here, so the popup can say so and link out
+// rather than spin forever.
+const FETCH_TIMEOUT = 15 * 1000;
 
 // Keeps a fetched post for CACHE_TTL and no longer: the entry is dropped when
 // its time is up, not just ignored, unless the worker was shut down first
@@ -39,8 +42,12 @@ async function fetchBsky(actor, rkey) {
     referrerPolicy: 'no-referrer',
     cache: 'no-store',
     headers: { Accept: 'application/json' },
+    signal: AbortSignal.timeout(FETCH_TIMEOUT),
   });
-  const body = await res.json().catch(() => null);
+  const body = await res.json().catch((e) => {
+    if (e?.name === 'TimeoutError') throw e; // stalled partway, not malformed
+    return null;
+  });
   if (!res.ok) throw new Error(body?.error === 'NotFound' ? 'POST_NOT_FOUND' : `HTTP_${res.status}`);
 
   const thread = body?.thread;
@@ -122,7 +129,12 @@ function sniffImage(buf) {
 async function fetchMedia(url) {
   const u = new URL(url);
   if (u.protocol !== 'https:' || !MEDIA_HOSTS.has(u.hostname)) throw new Error('BAD_HOST');
-  const res = await fetch(u.href, { credentials: 'omit', referrerPolicy: 'no-referrer', cache: 'no-store' });
+  const res = await fetch(u.href, {
+    credentials: 'omit',
+    referrerPolicy: 'no-referrer',
+    cache: 'no-store',
+    signal: AbortSignal.timeout(FETCH_TIMEOUT),
+  });
   if (!res.ok) throw new Error(`HTTP_${res.status}`);
   if (!MEDIA_HOSTS.has(new URL(res.url).hostname)) throw new Error('BAD_HOST');
   const declared = res.headers.get('content-type') || '';
@@ -134,12 +146,13 @@ async function fetchMedia(url) {
   return `data:${type};base64,${toBase64(buf)}`;
 }
 
-// The X embed's frame (src/x-embed.html) reports through here: its height and
-// whether the post loaded go to the content script of the tab that holds the
-// frame, and to its top frame only, where the popup is. Nothing else is
-// relayed. Only that extension page may send these: a content script's sender
-// URL is the page it runs on, and content scripts never run on extension pages.
-const X_EMBED_EVENTS = new Set(['resize', 'rendered', 'no_results']);
+// The X embed's frame (src/x-embed.html) reports through here: that it has
+// started, its height and whether the post loaded go to the content script of
+// the tab that holds the frame, and to its top frame only, where the popup is.
+// Nothing else is relayed. Only that extension page may send these: a content
+// script's sender URL is the page it runs on, and content scripts never run on
+// extension pages.
+const X_EMBED_EVENTS = new Set(['ready', 'resize', 'rendered', 'no_results']);
 
 function relayEmbed(msg, sender) {
   if (sender?.id !== chrome.runtime.id) return false;
@@ -174,7 +187,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         sendResponse({ ok: false, error: 'UNKNOWN_MESSAGE' });
       }
     } catch (e) {
-      sendResponse({ ok: false, error: e?.message || String(e) });
+      sendResponse({ ok: false, error: e?.name === 'TimeoutError' ? 'TIMEOUT' : e?.message || String(e) });
     }
   })();
   return true; // keep the channel open for the async response

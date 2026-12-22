@@ -93,6 +93,8 @@
     overlay = null;
     document.removeEventListener('keydown', onKey, true);
     window.removeEventListener('blur', onFrameFocus);
+    clearInterval(focusTimer);
+    focusInFrame = false;
     if (lastFocus && lastFocus.focus) lastFocus.focus();
     lastFocus = null;
   }
@@ -119,6 +121,22 @@
       const card = overlay?.firstElementChild;
       if (card && shadow.activeElement?.localName === 'iframe') card.focus({ preventScroll: true });
     });
+  }
+
+  // Firefox fires no blur at all when the click lands on a part of X's embed
+  // that cannot take focus itself, such as its background, though the frame
+  // gets the focus all the same. So while the popup is open, where focus sits is
+  // also looked at a few times a second, under the same rule: a frame that Tab
+  // has just entered keeps it, and one that a click entered does not.
+  const FOCUS_CHECK = 250;
+  let focusTimer = null, focusInFrame = false;
+
+  function checkFrameFocus() {
+    const inFrame = () => shadow.activeElement?.localName === 'iframe';
+    if (inFrame() && !focusInFrame && performance.now() - lastTab > FOCUS_CHECK + 100) {
+      overlay?.firstElementChild?.focus({ preventScroll: true });
+    }
+    focusInFrame = inFrame();
   }
 
   function el(tag, attrs = {}, children = []) {
@@ -478,6 +496,8 @@
         : 'This post is unavailable to embed (it may be from a protected account, age-restricted, or removed).';
     } else if (code === 'LOGGED_IN_ONLY') msg = 'The author has asked that their posts be shown only to people signed in to Bluesky.';
     else if (code === 'EMBED_TIMEOUT') msg = 'X\'s embed did not load.';
+    else if (code === 'EMBED_BLOCKED') msg = 'This website does not allow X\'s embed to be shown on it.';
+    else if (code === 'TIMEOUT') msg = `${site} took too long to answer.`;
     else if (code === 'HIDDEN_BY_BLUESKY') msg = 'Bluesky\'s moderators have hidden this post.';
     else if (/^HTTP_/.test(code)) msg = `${site} returned an error (${code.replace('HTTP_', 'HTTP ')}).`;
     else if (/Extension context invalidated|receiving end does not exist/i.test(code)) msg = 'Post Peek was updated. Reload this page to keep peeking.';
@@ -498,6 +518,8 @@
   // or forge those messages. It sees only a frame of the extension's own
   // origin, whose page use_dynamic_url keeps websites from loading themselves.
   const X_EMBED_TIMEOUT = 15000;
+  // How long after the frame's load event its page may take to say it started.
+  const X_EMBED_READY_GRACE = 3000;
   let embedCleanup = null;
   let embedHandler = null; // { n, on(msg) } for the embed now showing
 
@@ -525,16 +547,18 @@
     });
     const frame = el('iframe', { class: 'lb-xembed lb-loading', title: 'Post on X', referrerpolicy: 'no-referrer', scrolling: 'no' });
 
-    let shown = false;
+    let shown = false, ready = false, blocked = null;
     const reveal = () => {
       if (shown) return;
       shown = true;
       clearTimeout(timer);
+      clearTimeout(blocked);
       frame.classList.remove('lb-loading');
       card.querySelector('.lb-status')?.remove();
     };
     // Only the event, and for a resize the height, are taken from the message.
     const on = (msg) => {
+      ready = true;
       if (msg.event === 'resize') {
         const h = Number(msg.height);
         if (h > 0 && h < 20000) frame.style.height = `${Math.ceil(h)}px`;
@@ -551,12 +575,21 @@
     embedHandler = { n, on };
     embedCleanup = () => {
       clearTimeout(timer);
+      clearTimeout(blocked);
       if (embedHandler?.n === n) embedHandler = null;
       frame.remove();
     };
 
     card.classList.add('lb-embed');
     card.append(frame);
+    // A page with Cross-Origin-Embedder-Policy: require-corp makes Chrome refuse
+    // the extension's frame. The frame still fires load, for the error page put
+    // in its place, but src/x-embed.js never runs. It reports before its own
+    // load event, so silence after one means the frame was refused.
+    frame.addEventListener('load', () => {
+      clearTimeout(blocked);
+      blocked = setTimeout(() => { if (!ready && !shown) { stopEmbed(); fail('EMBED_BLOCKED'); } }, X_EMBED_READY_GRACE);
+    });
     frame.src = `${chrome.runtime.getURL('src/x-embed.html')}#${hash}`;
   }
 
@@ -581,6 +614,7 @@
       shadow.append(overlay);
       document.addEventListener('keydown', onKey, true);
       window.addEventListener('blur', onFrameFocus);
+      focusTimer = setInterval(checkFrameFocus, FOCUS_CHECK);
     }
     const card = el('div', { class: 'lb-card', tabindex: '-1' });
     const close = el('button', { class: 'lb-close', type: 'button', 'aria-label': 'Close', text: '×' });

@@ -50,9 +50,12 @@ Post Peek is not affiliated with X Corp. or with Bluesky.
 - Opens post links in a popup so you can read just that post and close it.
 - Marks openable links with a small blue dot.
 - Shows X posts as X's own embedded post, in a credentialless, sandboxed frame inside an extension
-  page, so no X cookie or Referer is sent and the site you are reading never sees the embed. (X's
-  embed can still learn that site's domain, as embedded posts can anywhere, and in Chrome that the
-  post was opened through Post Peek.)
+  page, so no Referer is sent and the site you are reading never sees the embed. Your X cookies stay
+  out of it too: always in Chrome, and in Firefox through Total Cookie Protection, which is on by
+  default. (In Chrome, X's embed can still learn that site's domain, as embedded posts can
+  anywhere, and that the post was opened through Post Peek.)
+- X posts cannot be shown on sites that send `Cross-Origin-Embedder-Policy: require-corp`, which
+  refuse embedded frames like this one. The popup links to the post on X instead.
 - Renders Bluesky posts itself, from Bluesky's public API: text, photos, video, link cards, quoted
   posts, and reply context. Posts and images are fetched by the extension with no cookies, Referer,
   or Origin naming the page, and video plays in a sandboxed frame, so Bluesky cannot tie a peek to

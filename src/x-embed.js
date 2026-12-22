@@ -56,6 +56,8 @@
   function start() {
     const params = readParams(location.hash);
     if (!params) return;
+    // Tells the popup that this page was allowed to load at all.
+    report(params.n, 'ready');
     const url = new URL(X_EMBED);
     url.searchParams.set('id', params.id);
     url.searchParams.set('dnt', 'true');

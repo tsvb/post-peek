@@ -75,14 +75,15 @@ function sliceFn(src, name) {
 function loadBackground(fetchStub) {
   const timers = [];
   const sent = [];
+  const listeners = [];
   const listener = { addListener() {} };
   const chrome = {
-    runtime: { id: 'ext', onMessage: listener, onInstalled: listener },
+    runtime: { id: 'ext', onMessage: { addListener: (fn) => listeners.push(fn) }, onInstalled: listener },
     tabs: { sendMessage: (...args) => sent.push(args.slice(0, 3)) },
   };
   const api = new Function('chrome', 'fetch', 'setTimeout', `${backgroundJs}
     return { fetchBsky, fetchMedia, relayEmbed, cache, CACHE_TTL };`)(chrome, fetchStub, (fn, ms) => timers.push({ fn, ms }));
-  return { ...api, timers, sent };
+  return { ...api, timers, sent, listeners };
 }
 
 const jsonResponse = (body) => ({
@@ -167,7 +168,8 @@ test('every file the manifest references exists', () => {
 // ---------------------------------------------------------------- firefox
 
 // The Firefox zip is the Chrome zip with only the manifest rewritten, and the
-// rewrite must touch nothing but the background key and the gecko block.
+// rewrite must touch nothing but the background key, the description and the
+// gecko block.
 test('the Firefox manifest differs from Chrome only where Firefox requires', () => {
   assert.deepStrictEqual(firefoxManifest.background, { scripts: [manifest.background.service_worker] });
   assert.ok(!('service_worker' in firefoxManifest.background), 'Firefox has no service workers');
@@ -179,11 +181,18 @@ test('the Firefox manifest differs from Chrome only where Firefox requires', () 
   // AMO requires this for new submissions; "none" is the claim PRIVACY.md makes.
   assert.deepStrictEqual(gecko.data_collection_permissions, { required: ['none'] });
 
+  // Whether X gets its cookies in Firefox depends on a setting of the user's,
+  // so the Firefox description must not promise that it never does.
+  assert.ok(!/cookie/i.test(firefoxManifest.description));
+  assert.ok(firefoxManifest.description.length <= 132);
+
   const rest = { ...firefoxManifest };
   delete rest.background;
   delete rest.browser_specific_settings;
+  delete rest.description;
   const chromeRest = { ...manifest };
   delete chromeRest.background;
+  delete chromeRest.description;
   assert.deepStrictEqual(rest, chromeRest);
 });
 
@@ -408,7 +417,42 @@ test('focus that Tab moved into a video frame stays there', () => {
   assert.strictEqual(other.calls.closed, 1);
 });
 
+// Firefox gives an X embed the focus with no blur event when the click lands on
+// its background, so where focus sits is checked on a timer too.
+test('focus that entered a frame without a blur is found and returned', () => {
+  const run = ({ lastTab = -Infinity } = {}) => {
+    const state = { now: 10000, active: 'button', focused: 0 };
+    const card = { focus: () => { state.focused++; state.active = 'div'; } };
+    const check = new Function('shadow', 'overlay', 'performance', 'lastTab', `
+      const FOCUS_CHECK = 250; let focusInFrame = false;
+      ${extractFn(contentJs, 'checkFrameFocus')}
+      return checkFrameFocus;
+    `)({ get activeElement() { return { localName: state.active }; } }, { firstElementChild: card }, { now: () => state.now }, lastTab);
+    return { state, check };
+  };
+  const clicked = run();
+  clicked.check();
+  assert.strictEqual(clicked.state.focused, 0, 'focus moved though no frame had it');
+  clicked.state.active = 'iframe';
+  clicked.check();
+  assert.strictEqual(clicked.state.focused, 1);
+  clicked.state.active = 'iframe'; // a second click
+  clicked.check();
+  assert.strictEqual(clicked.state.focused, 2);
+
+  // Tab put it there: it stays, for as long as it is in the frame.
+  const tabbed = run({ lastTab: 9900 });
+  tabbed.state.active = 'iframe';
+  tabbed.check();
+  tabbed.state.now = 20000;
+  tabbed.check();
+  assert.strictEqual(tabbed.state.focused, 0, 'the frame must stay reachable by keyboard');
+});
+
 test('the frame-focus listener lives only while the popup is open', () => {
+  assert.ok(sliceFn(contentJs, 'showPost').includes('focusTimer = setInterval(checkFrameFocus, FOCUS_CHECK)'));
+  assert.ok(extractFn(contentJs, 'closePopup').includes('clearInterval(focusTimer)'));
+  assert.strictEqual((contentJs.match(/setInterval\(/g) || []).length, 1);
   assert.ok(sliceFn(contentJs, 'showPost').includes("window.addEventListener('blur', onFrameFocus)"));
   assert.ok(extractFn(contentJs, 'closePopup').includes("window.removeEventListener('blur', onFrameFocus)"));
   assert.strictEqual((contentJs.match(/addEventListener\('blur'/g) || []).length, 1);
@@ -746,7 +790,9 @@ test('the media proxy returns only images, from the allowlist, uncached', async 
   const seen = [];
   const bg = loadBackground(async (url, init) => { seen.push({ url, init }); return image(url); });
   assert.strictEqual(await bg.fetchMedia('https://cdn.bsky.app/img/a.jpg'), 'data:image/jpeg;base64,AQID');
-  assert.deepStrictEqual(seen[0].init, { credentials: 'omit', referrerPolicy: 'no-referrer', cache: 'no-store' });
+  const { signal, ...init } = seen[0].init;
+  assert.deepStrictEqual(init, { credentials: 'omit', referrerPolicy: 'no-referrer', cache: 'no-store' });
+  assert.ok(signal instanceof AbortSignal, 'the request has no time limit');
 
   await assert.rejects(bg.fetchMedia('https://evil.com/a.jpg'), /BAD_HOST/);
   assert.strictEqual(seen.length, 1, 'a host off the allowlist was contacted');
@@ -767,6 +813,22 @@ test('the media proxy returns only images, from the allowlist, uncached', async 
   assert.match(await mislabeled.fetchMedia('https://video.cdn.bsky.app/t.jpg'), /^data:image\/jpeg;base64,/);
   const junk = loadBackground(async (url) => image(url, 'application/octet-stream'));
   await assert.rejects(junk.fetchMedia('https://video.cdn.bsky.app/t.jpg'), /NOT_AN_IMAGE/);
+});
+
+// A stalled connection must end in a message with a link, not a spinner.
+test('a stalled Bluesky request ends as a timeout, wherever it stalls', async () => {
+  const timeout = () => Promise.reject(new DOMException('timed out', 'TimeoutError'));
+  const ask = (fetchStub) => new Promise((resolve) => {
+    loadBackground(fetchStub).listeners[0]({ type: 'fetchBsky', actor: 'a.test', rkey: '1' }, {}, resolve);
+  });
+  assert.deepStrictEqual(await ask(timeout), { ok: false, error: 'TIMEOUT' });
+  assert.deepStrictEqual(await ask(async () => ({ ok: true, status: 200, json: timeout })), { ok: false, error: 'TIMEOUT' });
+  // A body that is merely malformed is still an unavailable post.
+  const malformed = async () => ({ ok: true, status: 200, json: async () => { throw new SyntaxError('bad'); } });
+  assert.deepStrictEqual(await ask(malformed), { ok: false, error: 'POST_UNAVAILABLE' });
+  const count = (re) => (backgroundJs.match(re) || []).length;
+  assert.strictEqual(count(/signal: AbortSignal\.timeout\(FETCH_TIMEOUT\)/g), count(/\bfetch\(/g), 'a fetch has no time limit');
+  assert.ok(contentJs.includes("code === 'TIMEOUT'"), 'the popup has no message for a timeout');
 });
 
 test('settings live in local storage, sync only for the one-time migration', () => {
@@ -885,6 +947,8 @@ test('the service worker relays embed events only from the embed frame, to its t
   assert.deepStrictEqual(bg.sent.pop(), [7, { type: 'xEmbedEvent', n, event: 'resize', height: 225 }, { frameId: 0 }]);
   assert.strictEqual(bg.relayEmbed({ event: 'no_results', n }, { ...frame, url: 'moz-extension://u/src/x-embed.html' }), true);
   assert.deepStrictEqual(bg.sent.pop()[1], { type: 'xEmbedEvent', n, event: 'no_results' });
+  assert.strictEqual(bg.relayEmbed({ event: 'ready', n }, frame), true);
+  assert.deepStrictEqual(bg.sent.pop()[1], { type: 'xEmbedEvent', n, event: 'ready' });
   for (const [msg, sender] of [
     [{ event: 'resize', n, height: 10 }, { ...frame, url: 'https://evil.example/src/x-embed.html' }], // a content script
     [{ event: 'resize', n, height: 10 }, { ...frame, id: 'other' }],
@@ -895,4 +959,58 @@ test('the service worker relays embed events only from the embed frame, to its t
     [{ event: 'rendered', n: 'nope' }, frame],
   ]) assert.strictEqual(bg.relayEmbed(msg, sender), false, JSON.stringify([msg, sender.url]));
   assert.strictEqual(bg.sent.length, 0);
+});
+
+// The real showXEmbed, with a frame and timers a test can drive by hand.
+function embedHarness() {
+  const timers = new Map();
+  let nextTimer = 0;
+  const failed = [];
+  const frame = {
+    style: {}, classList: { remove() {} }, removed: false,
+    addEventListener(type, fn) { this[`on${type}`] = fn; },
+    remove() { this.removed = true; },
+  };
+  const card = { classList: { add() {} }, append() {}, querySelector: () => null };
+  const api = new Function('el', 'chrome', 'setTimeout', 'clearTimeout', 'navigator', 'darkTheme', 'embedNonce', `
+    let embedCleanup = null, embedHandler = null;
+    ${contentJs.match(/const X_EMBED_TIMEOUT = \d+;/)[0]}
+    ${contentJs.match(/const X_EMBED_READY_GRACE = \d+;/)[0]}
+    ${extractFn(contentJs, 'stopEmbed')}
+    ${sliceFn(contentJs, 'showXEmbed')}
+    return { showXEmbed, event: (msg) => embedHandler?.on(msg), X_EMBED_TIMEOUT, X_EMBED_READY_GRACE };
+  `)(() => frame, { runtime: { getURL: (p) => p } }, (fn, ms) => { timers.set(++nextTimer, { fn, ms }); return nextTimer; },
+    (id) => timers.delete(id), { language: 'en' }, () => false, () => 'c'.repeat(32));
+  api.showXEmbed({ id: '20' }, card, (code) => failed.push(code));
+  const fire = (ms) => { for (const [id, t] of [...timers]) if (t.ms === ms) { timers.delete(id); t.fn(); } };
+  return { ...api, frame, failed, timers, fire };
+}
+
+// A page with Cross-Origin-Embedder-Policy: require-corp has Chrome put an
+// error page in the frame. It fires load like any other, but reports nothing.
+test('a frame the page refuses fails soon after it loads', () => {
+  const refused = embedHarness();
+  refused.fire(refused.X_EMBED_READY_GRACE);
+  assert.deepStrictEqual(refused.failed, [], 'failed before the frame loaded');
+  refused.frame.onload();
+  refused.fire(refused.X_EMBED_READY_GRACE);
+  assert.deepStrictEqual(refused.failed, ['EMBED_BLOCKED']);
+  assert.ok(refused.frame.removed);
+  assert.strictEqual(refused.timers.size, 0, 'a timer outlived the embed');
+  assert.ok(contentJs.includes("code === 'EMBED_BLOCKED'"), 'the popup has no message for it');
+
+  // A page that did start gets the full time to show the post.
+  const slow = embedHarness();
+  slow.event({ event: 'ready' });
+  slow.frame.onload();
+  slow.fire(slow.X_EMBED_READY_GRACE);
+  assert.deepStrictEqual(slow.failed, []);
+  slow.fire(slow.X_EMBED_TIMEOUT);
+  assert.deepStrictEqual(slow.failed, ['EMBED_TIMEOUT']);
+
+  const shown = embedHarness();
+  shown.frame.onload();
+  shown.event({ event: 'resize', height: 200 });
+  assert.strictEqual(shown.timers.size, 0, 'a post that is showing can still time out');
+  assert.deepStrictEqual(shown.failed, []);
 });
