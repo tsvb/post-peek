@@ -134,8 +134,8 @@ Testing: serve the repository folder over HTTP (`python -m http.server 8000`) an
 
 ## Version notes
 
-Paste into "Release notes" when uploading the version. 1.5.1 is meant to go to AMO in
-place of 1.5.0, so these cover both. For 1.5.1:
+Paste into "Release notes" when uploading the version. 1.5.0 never went to AMO, so
+these cover both. For 1.5.1:
 
 X posts work again. X's embed service stopped answering anything but X's own embedded posts, so X posts now open as X's own embedded post inside the popup, in a frame that sends no Referer and cannot act on the page. Firefox's Total Cookie Protection keeps your x.com cookies out of that frame. Post Peek no longer needs any permission for X. X posts cannot be shown on the few sites that block embedded content with Cross-Origin-Embedder-Policy; there the popup links to the post instead. The same goes for private windows and Strict mode, where Firefox's tracking protection blocks X's embed. See the privacy policy for what X's embed can see.
 
@@ -167,4 +167,5 @@ Later versions:
 
 - 1.3.0 (Bluesky support): submitted and approved on 4 October 2026.
 - 1.4.0 (a switch for each site): submitted and approved on 4 October 2026.
-- 1.5.0 (X posts through X's embed): released on GitHub on 21 December 2026; 1.5.1 is meant to go to AMO in its place.
+- 1.5.0 (X posts through X's embed): released on GitHub only, on 21 December 2026.
+- 1.5.1 (the same, plus the message for tracking protection): submitted and approved on 21 December 2026.
