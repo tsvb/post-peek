@@ -168,3 +168,4 @@ Later versions:
 - 1.4.0 (a switch for each site): submitted and approved on 4 October 2026.
 - 1.5.0 (X posts through X's embed): released on GitHub only, on 21 December 2026.
 - 1.5.1 (the same, plus the message for tracking protection): submitted and approved on 21 December 2026.
+- 1.5.2 (the popup above page dialogs, and link clicks in editors): submitted and approved on 22 December 2026.
