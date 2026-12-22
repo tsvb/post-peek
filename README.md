@@ -56,6 +56,9 @@ Post Peek is not affiliated with X Corp. or with Bluesky.
   anywhere, and that the post was opened through Post Peek.)
 - X posts cannot be shown on sites that send `Cross-Origin-Embedder-Policy: require-corp`, which
   refuse embedded frames like this one. The popup links to the post on X instead.
+- In Firefox, X posts do not open in private windows or in Strict mode: tracking protection blocks
+  X's embed there, and Post Peek does not try to get around it. The popup says so and links to the
+  post. Bluesky posts still open.
 - Renders Bluesky posts itself, from Bluesky's public API: text, photos, video, link cards, quoted
   posts, and reply context. Posts and images are fetched by the extension with no cookies, Referer,
   or Origin naming the page, and video plays in a sandboxed frame, so Bluesky cannot tie a peek to
@@ -144,6 +147,8 @@ addons.mozilla.org.
 - `options/` - settings page (also the toolbar popup).
 - `scripts/` - icon generator, README artwork renderer, zip builder, and the Chrome-to-Firefox manifest rewrite.
 - `test/` - dependency-free tests for the packaging and privacy invariants (`npm test`).
+- `scripts/browser-check.js` - runs both built packages in real, throwaway Chrome and Firefox profiles
+  against live posts (`npm run test:browser`, after `npm run build`).
 - `test.html` - page of links for checking dots and peeking by hand in the browser.
 - `media/` - banner and the cropped screenshots used above; regenerate with `npm run media`.
 - `store/` - Chrome Web Store and addons.mozilla.org listing copy, screenshots, and promo tiles.

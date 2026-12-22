@@ -915,6 +915,43 @@ test('the embed frame is credentialless, sends no Referer and cannot navigate th
   assert.ok(!/postMessage/.test(code), 'the frame talks to its parent');
 });
 
+// Firefox's tracking protection blocks X's embed without a word to anyone, and
+// a slow connection looks the same until a request is tried.
+test('an embed that cannot be reached is told apart from a slow one', async () => {
+  const src = xEmbedJs.slice(xEmbedJs.indexOf('  const REACH_CHECK'), xEmbedJs.indexOf('  function start()'));
+  const run = async (heard, answers) => {
+    const timers = [], requests = [];
+    let unreachable = 0;
+    new Function('setTimeout', 'fetch', 'X_EMBED', `${src}; return watchReach;`)(
+      (fn, _ms, arg) => timers.push(() => fn(arg)),
+      (url, init) => { requests.push({ url, init }); return answers.shift() ? Promise.resolve({}) : Promise.reject(new TypeError('NetworkError')); },
+      'https://platform.twitter.com/embed/Tweet.html',
+    )(heard, () => { unreachable++; });
+    while (timers.length) await timers.shift()();
+    return { unreachable, requests };
+  };
+  const never = () => false;
+  const hit = await run(never, [false, false]);
+  assert.strictEqual(hit.unreachable, 1);
+  assert.strictEqual(hit.requests.length, 2);
+  const { url, init: { signal, ...init } } = hit.requests[0];
+  assert.strictEqual(url, 'https://platform.twitter.com/embed/Tweet.html', 'the request names the post');
+  assert.deepStrictEqual(init, { mode: 'no-cors', credentials: 'omit', referrerPolicy: 'no-referrer', cache: 'no-store' });
+
+  const showing = await run(() => true, []);
+  assert.deepStrictEqual([showing.unreachable, showing.requests.length], [0, 0], 'an embed that answered needs no request');
+  assert.strictEqual((await run(never, [true])).unreachable, 0, 'a slow embed was given up on');
+  assert.strictEqual((await run(never, [false, true])).unreachable, 0, 'one failed request was enough');
+  let asked = 0;
+  assert.strictEqual((await run(() => ++asked > 2, [false, false])).unreachable, 0, 'X was heard from in the meantime');
+});
+
+// The description is pasted into AMO, which shows HTML tags as text.
+test('the Firefox listing has no HTML in it', () => {
+  const listing = read('store/LISTING-FIREFOX.md');
+  assert.ok(!/<\/?(b|i|ul|ol|li|a|p|br)\b[^>]*>/i.test(listing));
+});
+
 // Any site may load a web-accessible page, so its URL is untrusted input.
 test('the embed frame accepts only well-formed parameters', () => {
   const n = 'a'.repeat(32);
@@ -949,6 +986,8 @@ test('the service worker relays embed events only from the embed frame, to its t
   assert.deepStrictEqual(bg.sent.pop()[1], { type: 'xEmbedEvent', n, event: 'no_results' });
   assert.strictEqual(bg.relayEmbed({ event: 'ready', n }, frame), true);
   assert.deepStrictEqual(bg.sent.pop()[1], { type: 'xEmbedEvent', n, event: 'ready' });
+  assert.strictEqual(bg.relayEmbed({ event: 'unreachable', n }, frame), true);
+  assert.deepStrictEqual(bg.sent.pop()[1], { type: 'xEmbedEvent', n, event: 'unreachable' });
   for (const [msg, sender] of [
     [{ event: 'resize', n, height: 10 }, { ...frame, url: 'https://evil.example/src/x-embed.html' }], // a content script
     [{ event: 'resize', n, height: 10 }, { ...frame, id: 'other' }],
@@ -998,6 +1037,13 @@ test('a frame the page refuses fails soon after it loads', () => {
   assert.ok(refused.frame.removed);
   assert.strictEqual(refused.timers.size, 0, 'a timer outlived the embed');
   assert.ok(contentJs.includes("code === 'EMBED_BLOCKED'"), 'the popup has no message for it');
+
+  const tracker = embedHarness();
+  tracker.event({ event: 'ready' });
+  tracker.event({ event: 'unreachable' });
+  assert.deepStrictEqual(tracker.failed, ['EMBED_UNREACHABLE']);
+  assert.strictEqual(tracker.timers.size, 0);
+  assert.ok(contentJs.includes("code === 'EMBED_UNREACHABLE'"), 'the popup has no message for it');
 
   // A page that did start gets the full time to show the post.
   const slow = embedHarness();
