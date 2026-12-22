@@ -282,10 +282,15 @@ function suite(b, site, { firefox }) {
       await sleep(500);
       const sent = b.xRequests();
       expect(sent.length > 0, 'no request to X was seen');
+      // Cookies X set inside its frame just now, not ones the browser already had.
+      const own = new Set();
       for (const { url, headers } of sent) {
-        expect(!headers.cookie, `a cookie went to ${url}`);
+        const names = (headers.cookie || '').split(/;\s*/).filter(Boolean).map((k) => k.split('=')[0]);
+        expect(!names.includes('pp_probe'), `the browser's own X cookie went to ${url.split('?')[0]}`);
+        names.forEach((k) => own.add(k));
         expect(!(headers.referer || '').includes('127.0.0.1'), `the page's address went to ${url}`);
       }
+      if (own.size) console.log(`note: X's frame set and sent back its own cookies: ${[...own].join(', ')}`);
       expect(!(await b.evaluate("performance.getEntriesByType('resource').map((e) => e.name).join()")).includes('twitter'), 'the page can see the embed');
       await closes();
     }],
