@@ -147,6 +147,7 @@ sendMessage:(msg,cb)=>{setTimeout(()=>{
 storage:{local:{get:(d,cb)=>cb(Object.assign({},d,{theme:'light'})),set(){}},onChanged:{addListener(){}}}};
 </script>
 <script>${read('src/popup-css.js')}</script>
+<script>${read('src/player-doc.js').replace(/<\//g, '<\\/')}</script>
 <style>${read('src/content.css')}</style></head><body>
 <header><div class="wrap"><b>The Launch Log</b><nav><a>Rockets</a><a>Missions</a><a>Archive</a><a>About</a></nav></div></header>
 <div class="wrap">${body}</div>

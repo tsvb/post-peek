@@ -66,7 +66,7 @@ Post Peek is not affiliated with X Corp. or with Bluesky.
 - Respects Bluesky authors who hide their posts from logged-out viewers and posts Bluesky's
   moderators have hidden, and keeps media labeled as adult or graphic behind a click.
 - Never scans the page or touches its links. The dot is pure CSS; only the clicked link is inspected.
-- Little for websites to probe: one web-accessible file (the X frame, which websites cannot load themselves), no response to clicks a page fakes, and with dots turned off nothing is written to the page. (The dot stylesheet is always present, so a site that goes looking can still tell the extension is installed.)
+- Little for websites to probe: two web-accessible files (the pages that hold X's embed and a Bluesky video, which websites cannot load themselves), no response to clicks a page fakes, and with dots turned off nothing is written to the page. (The dot stylesheet is always present, so a site that goes looking can still tell the extension is installed.)
 - Bluesky video needs HLS playback, which Firefox does not have built in, so there a Bluesky video
   shows its thumbnail with a link to watch it on Bluesky.
 - Settings stay on your device (local extension storage, never synced).
@@ -140,8 +140,10 @@ addons.mozilla.org.
 
 - `manifest.json` - MV3 manifest for Chrome. The Firefox manifest is derived from it at build time.
 - `src/background.js` - service worker (event page on Firefox); fetches Bluesky posts from `public.api.bsky.app` and every image the popup shows, so no image request comes from the page, and relays the X embed's events to the popup.
-- `src/x-embed.html`, `src/x-embed.js` - the extension page that holds X's embed, the only web-accessible resource.
-- `src/content.js` - intercepts clicks on post links and renders the popup inside a closed Shadow DOM, with video in a sandboxed frame.
+- `src/x-embed.html`, `src/x-embed.js` - the extension page that holds X's embed. Web-accessible.
+- `src/player.html`, `src/player.js` - the extension page that holds a Bluesky video, so the site's CSP does not block it. The only other web-accessible resource.
+- `src/player-doc.js` - the markup of the sandboxed frame a video plays in.
+- `src/content.js` - intercepts clicks on post links and renders the popup inside a closed Shadow DOM, in a modal dialog.
 - `src/content.css` - dot marker, matched purely on the link's `href`.
 - `src/popup-css.js` - popup stylesheet embedded as a string (so it is not web-accessible).
 - `options/` - settings page (also the toolbar popup).

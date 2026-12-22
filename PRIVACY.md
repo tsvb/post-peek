@@ -1,6 +1,6 @@
 # Post Peek Privacy Policy
 
-Last updated: December 21, 2026
+Last updated: December 22, 2026
 
 Post Peek is a browser extension that opens links to x.com, twitter.com and bsky.app posts in a popup so you can read a single post without visiting the full site.
 
@@ -45,7 +45,7 @@ Bluesky posts are kept in the extension's memory for up to five minutes so that 
 
 The extension runs on web pages so it can react when you click a post link. It does not scan, read, store, or transmit page content. It only inspects the address of the link you clicked. The dot marker next to openable links is drawn with a stylesheet and does not modify the page's links. It responds only to clicks you make yourself, not to clicks a page generates. The extension does not run inside frames, on x.com, twitter.com or bsky.app, or on local files.
 
-A website can still tell that Post Peek is installed if it looks for it: the stylesheet that draws the dot marker is present on every page, even when dots are turned off. While an X post is open, the website can also see that the popup holds a frame of the extension's own page, though not what is inside it. That page (`src/x-embed.html`) is the only file Post Peek makes reachable from websites. Post Peek marks it so that websites cannot load it themselves (`use_dynamic_url`; tested in Chrome 159, where a website's request for it is refused), and in Firefox its address is also different in every browser, so a website cannot use it to check for Post Peek ahead of time.
+A website can still tell that Post Peek is installed if it looks for it: the stylesheet that draws the dot marker is present on every page, even when dots are turned off. While an X post or a Bluesky video is open, the website can also see that the popup holds a frame of the extension's own page, though not what is inside it. Those two pages (`src/x-embed.html` and `src/player.html`) are the only files Post Peek makes reachable from websites. Post Peek marks them so that websites cannot load them themselves (`use_dynamic_url`; tested in Chrome 159, where a website's request is refused), and in Firefox their address is also different in every browser, so a website cannot use them to check for Post Peek ahead of time.
 
 ## Where your settings live
 

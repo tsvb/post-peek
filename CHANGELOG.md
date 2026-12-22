@@ -3,6 +3,29 @@
 All notable changes to Post Peek. Versions follow [semantic versioning](https://semver.org/),
 and each released version is a git tag and an upload to the Chrome Web Store and addons.mozilla.org.
 
+## Unreleased
+
+### Fixed
+
+- A post link inside a page's own modal dialog seemed to do nothing: the popup opened behind
+  the dialog, out of reach. The popup is now a modal dialog itself, so it always opens on top.
+  Tab also stays inside it now.
+- On pages whose `<body>` has a CSS transform, opening the popup scrolled the page to the top.
+- Bluesky videos did not play on sites whose Content Security Policy limits media to their own
+  hosts. The player's sandboxed frame now sits in an extension page, `src/player.html`, which
+  the site's policy does not reach. What Bluesky receives is unchanged: no cookies, no Referer
+  and `Origin: null`. On sites that refuse the extension's frame
+  (`Cross-Origin-Embedder-Policy: require-corp`), the player goes straight into the popup as before,
+  after about three seconds.
+- Clicking a post link in a rich text editor opened the popup instead of placing the cursor.
+- Videos in X posts could not go fullscreen.
+
+### Changed
+
+- `src/player.html` is a second web-accessible resource, under the same `use_dynamic_url` as
+  `src/x-embed.html`.
+- `npm run test:browser` covers each of these.
+
 ## [1.5.1] - 2026-12-21
 
 ### Fixed

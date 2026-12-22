@@ -98,6 +98,7 @@
     frame.credentialless = true;
     frame.setAttribute('referrerpolicy', 'no-referrer');
     frame.setAttribute('sandbox', 'allow-scripts allow-same-origin allow-popups allow-popups-to-escape-sandbox');
+    frame.setAttribute('allowfullscreen', ''); // for videos; content.js allows this page the same
     frame.setAttribute('scrolling', 'no');
 
     let heard = false;
