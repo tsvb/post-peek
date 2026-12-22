@@ -3,6 +3,30 @@
 All notable changes to Post Peek. Versions follow [semantic versioning](https://semver.org/),
 and each released version is a git tag and an upload to the Chrome Web Store and addons.mozilla.org.
 
+## [1.5.1] - 2026-12-21
+
+### Fixed
+
+- In Firefox's private windows and in Strict mode, X posts showed "X's embed did not load"
+  after 15 seconds, with no reason. Firefox's tracking protection lists
+  `platform.twitter.com` as a social tracker and blocks it there. The popup now says so
+  within a few seconds, and links to the post. Post Peek does not try to get around the
+  protection. Bluesky posts were never affected.
+- The same check cuts the 15-second wait short when X cannot be reached at all, and in
+  Firefox on sites that send `Cross-Origin-Embedder-Policy: require-corp`.
+- The addons.mozilla.org description is written in Markdown. AMO no longer renders HTML, so
+  the live listing showed its tags as text.
+- The privacy policy says that X's servers can set cookies of their own inside the embed's
+  frame. Cookies you already have from X were never sent, and still are not.
+
+### Added
+
+- `npm run test:browser` runs both built packages in real, throwaway Chrome and Firefox
+  profiles: posts, error messages, Esc, and what reaches X.
+- Tests, both builds, the Firefox lint and the browser check now run on every pull request,
+  not only on release tags. The browser check also runs in Firefox 140, the oldest version
+  the extension supports.
+
 ## [1.5.0] - 2026-12-21
 
 X posts work again. X's syndication API, which every earlier version fetched X posts from,

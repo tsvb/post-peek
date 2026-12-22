@@ -497,6 +497,10 @@
     } else if (code === 'LOGGED_IN_ONLY') msg = 'The author has asked that their posts be shown only to people signed in to Bluesky.';
     else if (code === 'EMBED_TIMEOUT') msg = 'X\'s embed did not load.';
     else if (code === 'EMBED_BLOCKED') msg = 'This website does not allow X\'s embed to be shown on it.';
+    else if (code === 'EMBED_UNREACHABLE') {
+      msg = 'X\'s embed was blocked or could not be reached.';
+      if (FIREFOX) msg += ' Firefox\'s tracking protection blocks it in private windows and in Strict mode.';
+    }
     else if (code === 'TIMEOUT') msg = `${site} took too long to answer.`;
     else if (code === 'HIDDEN_BY_BLUESKY') msg = 'Bluesky\'s moderators have hidden this post.';
     else if (/^HTTP_/.test(code)) msg = `${site} returned an error (${code.replace('HTTP_', 'HTTP ')}).`;
@@ -518,6 +522,7 @@
   // or forge those messages. It sees only a frame of the extension's own
   // origin, whose page use_dynamic_url keeps websites from loading themselves.
   const X_EMBED_TIMEOUT = 15000;
+  const FIREFOX = chrome.runtime.getURL('').startsWith('moz-extension:');
   // How long after the frame's load event its page may take to say it started.
   const X_EMBED_READY_GRACE = 3000;
   let embedCleanup = null;
@@ -568,6 +573,9 @@
       } else if (msg.event === 'no_results') {
         stopEmbed();
         fail('POST_UNAVAILABLE');
+      } else if (msg.event === 'unreachable' && !shown) {
+        stopEmbed();
+        fail('EMBED_UNREACHABLE');
       }
     };
     // No word from the embed at all: X is down, or blocked by the network.

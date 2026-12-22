@@ -1,0 +1,69 @@
+name: Test
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+
+      - name: Run tests
+        run: npm test
+
+      - name: Build zips
+        run: npm run build
+
+      # The validator addons.mozilla.org runs at upload; see release.yml.
+      - name: Lint the Firefox zip
+        run: |
+          unzip -q dist/post-peek-*-firefox.zip -d firefox-unpacked
+          npx --yes web-ext@10 lint --source-dir=firefox-unpacked
+
+  # Runs the built packages against live posts, so an outage at X or Bluesky
+  # fails these too. Read the log before blaming the change.
+  browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [chrome, firefox, firefox-140]
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+
+      # The oldest version the extension supports (strict_min_version).
+      - name: Get Firefox 140
+        if: matrix.target == 'firefox-140'
+        run: |
+          curl -fsSL --retry 3 -o firefox.tar.xz https://ftp.mozilla.org/pub/firefox/releases/140.0esr/linux-x86_64/en-US/firefox-140.0esr.tar.xz
+          curl -fsSL --retry 3 https://ftp.mozilla.org/pub/firefox/releases/140.0esr/SHA256SUMS \
+            | grep ' linux-x86_64/en-US/firefox-140.0esr.tar.xz$' | awk '{print $1 "  firefox.tar.xz"}' | sha256sum -c
+          tar -xf firefox.tar.xz -C "$RUNNER_TEMP"
+          echo "FIREFOX=$RUNNER_TEMP/firefox/firefox" >> "$GITHUB_ENV"
+
+      - name: Build zips
+        run: npm run build
+
+      - name: Check in ${{ matrix.target }}
+        run: npm run test:browser -- ${{ startsWith(matrix.target, 'firefox') && 'firefox' || 'chrome' }}

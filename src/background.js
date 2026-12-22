@@ -147,12 +147,13 @@ async function fetchMedia(url) {
 }
 
 // The X embed's frame (src/x-embed.html) reports through here: that it has
-// started, its height and whether the post loaded go to the content script of
-// the tab that holds the frame, and to its top frame only, where the popup is.
+// started, its height, and whether the post loaded or X could not be reached go
+// to the content script of the tab that holds the frame, and to its top frame
+// only, where the popup is.
 // Nothing else is relayed. Only that extension page may send these: a content
 // script's sender URL is the page it runs on, and content scripts never run on
 // extension pages.
-const X_EMBED_EVENTS = new Set(['ready', 'resize', 'rendered', 'no_results']);
+const X_EMBED_EVENTS = new Set(['ready', 'resize', 'rendered', 'no_results', 'unreachable']);
 
 function relayEmbed(msg, sender) {
   if (sender?.id !== chrome.runtime.id) return false;

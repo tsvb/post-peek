@@ -53,6 +53,34 @@
     } catch { /* extension reloaded */ }
   }
 
+  // Firefox's tracking protection lists platform.twitter.com as a social
+  // tracker, and blocks it in private windows and in Strict mode. Nothing says
+  // so: the frame may even load, with only the scripts inside it blocked, and X
+  // is simply never heard from. A slow connection looks the same, so the embed's
+  // address is requested directly, with no cookies, Referer or post id. If that
+  // fails at once, twice, X cannot be reached from here and waiting is no use. (A
+  // network that is down, or in Firefox a page whose Cross-Origin-Embedder-Policy
+  // refuses the embed, fails the same way, so the popup's message covers those too.)
+  const REACH_CHECK = 1500;
+  const REACH_RETRY = 500;
+
+  function watchReach(heard, onUnreachable) {
+    const attempt = async (last) => {
+      if (heard()) return;
+      const stop = new AbortController();
+      try {
+        await fetch(X_EMBED, {
+          mode: 'no-cors', credentials: 'omit', referrerPolicy: 'no-referrer', cache: 'no-store', signal: stop.signal,
+        });
+        stop.abort(); // it answered; the body is not needed
+      } catch {
+        if (!last) setTimeout(attempt, REACH_RETRY, true);
+        else if (!heard()) onUnreachable();
+      }
+    };
+    setTimeout(attempt, REACH_CHECK, false);
+  }
+
   function start() {
     const params = readParams(location.hash);
     if (!params) return;
@@ -72,8 +100,10 @@
     frame.setAttribute('sandbox', 'allow-scripts allow-same-origin allow-popups allow-popups-to-escape-sandbox');
     frame.setAttribute('scrolling', 'no');
 
+    let heard = false;
     window.addEventListener('message', (e) => {
       if (e.source !== frame.contentWindow || e.origin !== X_EMBED_ORIGIN) return;
+      heard = true;
       const m = embedMessage(e.data);
       if (!m) return;
       if (m.method === 'resize') {
@@ -88,6 +118,7 @@
 
     document.body.append(frame);
     frame.src = url.href;
+    watchReach(() => heard, () => report(params.n, 'unreachable'));
   }
 
   if (typeof document !== 'undefined' && typeof chrome !== 'undefined') start();
