@@ -17,8 +17,8 @@
 // - Bluesky media is loaded anonymously (no cookies) with no Referer and no
 //   Origin naming the page, so Bluesky does not learn which site you were
 //   reading: images come through the service worker, video plays in a
-//   sandboxed frame. X posts are X's own embed, framed inside an extension
-//   page (see "X: the official embed" below).
+//   sandboxed frame inside an extension page. X posts are X's own embed, also
+//   framed inside an extension page (see "X: the official embed" below).
 (() => {
   if (window.__postPeekLoaded) return;
   window.__postPeekLoaded = true;
@@ -49,9 +49,9 @@
   let host = null, shadow = null, overlay = null, lastFocus = null;
   let sheet = null;
 
-  // popup-css.js (loaded before this script) defines POST_PEEK_CSS. Embedding
-  // the stylesheet avoids exposing it as a web-accessible resource, which
-  // would let any website detect the extension.
+  // popup-css.js (loaded before this script, as player-doc.js is) defines
+  // POST_PEEK_CSS. Embedding the stylesheet avoids exposing it as a
+  // web-accessible resource, which would let any website detect the extension.
   function loadCss() {
     if (!sheet) { sheet = new CSSStyleSheet(); sheet.replaceSync(POST_PEEK_CSS); }
     return sheet;
@@ -89,13 +89,15 @@
   function closePopup() {
     if (!overlay) return;
     stopEmbed();
-    overlay.remove();
+    const dialog = overlay;
     overlay = null;
+    dialog.close(); // before focus goes back: until then the page is inert
+    dialog.remove();
     document.removeEventListener('keydown', onKey, true);
     window.removeEventListener('blur', onFrameFocus);
     clearInterval(focusTimer);
     focusInFrame = false;
-    if (lastFocus && lastFocus.focus) lastFocus.focus();
+    if (lastFocus && lastFocus.focus) lastFocus.focus({ preventScroll: true });
     lastFocus = null;
   }
 
@@ -218,41 +220,43 @@
     return i;
   }
 
-  const attr = (v) => String(v).replace(/&/g, '&amp;').replace(/"/g, '&quot;');
-
   // A <video> in the page gives the video host the site you are reading three
   // ways: the Referer (referrerpolicy covers only the poster, not the stream),
   // the Origin header that crossorigin="anonymous" adds, and, without that
-  // attribute, your cookies. So each player lives in a sandboxed frame. Its
-  // document has an opaque origin, so every request it makes (HLS playlists and
-  // segments included) carries "Origin: null", its no-referrer policy drops the
-  // Referer, and crossorigin="anonymous" keeps cookies out. The page cannot
-  // look inside the frame either. No script runs in it: the document is plain
-  // markup, and the poster is fetched by the service worker like any image.
-  // preload="none": nothing is fetched from the video host until you press
-  // play, except for GIFs, which loop on their own as they do on both sites.
+  // attribute, your cookies. So each player lives in a sandboxed frame, whose
+  // document (see player-doc.js) gives away none of them.
+  //
+  // That sandboxed frame inherits the CSP of the document that holds it, and
+  // many sites allow media from their own hosts only. So it is held by an
+  // extension page, src/player.html, which the site's CSP does not reach.
+  const FRAME_READY_GRACE = 3000; // from a frame's load to its page's first word
+  const startedPlayers = new Set(); // nonces of the player pages heard from
+
   function player({ src, poster, gif, aspect }) {
     const safe = safeMediaUrl(src);
     if (!safe) return null;
-    // A sandbox also blocks autoplay, and only allow-scripts lifts that, so a
-    // GIF's frame gets it. There is still no script in the document to run,
-    // and the origin stays opaque without allow-same-origin.
-    const frame = el('iframe', { class: 'lb-player', title: 'Video', sandbox: gif ? 'allow-scripts' : '', allowfullscreen: '', scrolling: 'no' });
-    // CSSOM, not a style attribute, so a page CSP without 'unsafe-inline' allows it.
-    if (aspect > 0 && isFinite(aspect)) frame.style.setProperty('--lb-ratio', String(aspect));
-    // The width attribute stands in where the page's CSP, which the frame
-    // inherits, refuses the inline styles.
-    const build = (still) => {
-      frame.srcdoc = '<!doctype html><html style="height: 100%"><head><meta name="referrer" content="no-referrer"></head>'
-        + '<body bgcolor="#000" marginwidth="0" marginheight="0" style="height: 100%; margin: 0; overflow: hidden">'
-        + '<video controls playsinline crossorigin="anonymous" width="100%"'
-        + (gif ? ' autoplay loop muted preload="auto"' : ' preload="none"')
-        + (still ? ` poster="${attr(still)}"` : '')
-        + ` style="display: block; width: 100%; height: 100%" src="${attr(safe)}"></video></body></html>`;
-    };
     const still = safeMediaUrl(poster);
-    if (still) send({ type: 'fetchMedia', url: still }).then(build, () => build(null));
-    else build(null);
+    const make = (attrs) => {
+      const frame = el('iframe', { class: 'lb-player', title: 'Video', allowfullscreen: '', scrolling: 'no', ...attrs });
+      // CSSOM, not a style attribute, so a page CSP without 'unsafe-inline' allows it.
+      if (aspect > 0 && isFinite(aspect)) frame.style.setProperty('--lb-ratio', String(aspect));
+      return frame;
+    };
+    const n = embedNonce();
+    const frame = make({ referrerpolicy: 'no-referrer' });
+    // As with X's embed, a page with Cross-Origin-Embedder-Policy: require-corp
+    // makes Chrome refuse the extension's frame. The sandboxed frame is allowed
+    // there, so it then goes straight into the popup.
+    frame.addEventListener('load', () => setTimeout(() => {
+      if (startedPlayers.delete(n) || !frame.isConnected) return;
+      const plain = make({ sandbox: gif ? 'allow-scripts' : '' });
+      const build = (image) => { plain.srcdoc = postPeekPlayerDoc(safe, image, gif); };
+      frame.replaceWith(plain);
+      if (still) send({ type: 'fetchMedia', url: still }).then(build, () => build(null));
+      else build(null);
+    }, FRAME_READY_GRACE), { once: true });
+    const hash = new URLSearchParams({ src: safe, n, ...(still && { poster: still }), ...(gif && { gif: '1' }) });
+    frame.src = `${chrome.runtime.getURL('src/player.html')}#${hash}`;
     return frame;
   }
 
@@ -523,8 +527,6 @@
   // origin, whose page use_dynamic_url keeps websites from loading themselves.
   const X_EMBED_TIMEOUT = 15000;
   const FIREFOX = chrome.runtime.getURL('').startsWith('moz-extension:');
-  // How long after the frame's load event its page may take to say it started.
-  const X_EMBED_READY_GRACE = 3000;
   let embedCleanup = null;
   let embedHandler = null; // { n, on(msg) } for the embed now showing
 
@@ -550,7 +552,7 @@
     const hash = new URLSearchParams({
       id: ref.id, n, theme: darkTheme() ? 'dark' : 'light', lang: /^[a-z]{2,3}$/.test(lang) ? lang : 'en',
     });
-    const frame = el('iframe', { class: 'lb-xembed lb-loading', title: 'Post on X', referrerpolicy: 'no-referrer', scrolling: 'no' });
+    const frame = el('iframe', { class: 'lb-xembed lb-loading', title: 'Post on X', referrerpolicy: 'no-referrer', allowfullscreen: '', scrolling: 'no' });
 
     let shown = false, ready = false, blocked = null;
     const reveal = () => {
@@ -596,13 +598,14 @@
     // load event, so silence after one means the frame was refused.
     frame.addEventListener('load', () => {
       clearTimeout(blocked);
-      blocked = setTimeout(() => { if (!ready && !shown) { stopEmbed(); fail('EMBED_BLOCKED'); } }, X_EMBED_READY_GRACE);
+      blocked = setTimeout(() => { if (!ready && !shown) { stopEmbed(); fail('EMBED_BLOCKED'); } }, FRAME_READY_GRACE);
     });
     frame.src = `${chrome.runtime.getURL('src/x-embed.html')}#${hash}`;
   }
 
-  // Events from the embed's frame, relayed by the service worker.
+  // Events from the embed's and the players' frames, relayed by the service worker.
   function onRuntimeMessage(msg) {
+    if (msg?.type === 'playerEvent') { startedPlayers.add(msg.n); return; }
     if (msg?.type !== 'xEmbedEvent' || !embedHandler || msg.n !== embedHandler.n) return;
     embedHandler.on(msg);
   }
@@ -617,12 +620,26 @@
     ensureHost();
     if (!overlay) {
       lastFocus = document.activeElement;
-      overlay = el('div', { class: 'lb-overlay', role: 'dialog', 'aria-modal': 'true', 'aria-label': 'Post preview' });
-      overlay.addEventListener('click', (e) => { if (e.target === overlay) closePopup(); });
-      shadow.append(overlay);
+      // A native modal dialog sits in the browser's top layer, so it opens above
+      // a page's own modal dialog (which leaves everything else inert), is
+      // placed against the window even where the page's <body> has a transform,
+      // and keeps Tab out of the page behind it.
+      const dialog = overlay = el('dialog', { class: 'lb-overlay', 'aria-label': 'Post preview' });
+      dialog.addEventListener('click', (e) => { if (e.target === dialog) closePopup(); });
+      // onKey handles Esc. These are for the browser's other ways to close a
+      // dialog, such as Android's back gesture.
+      dialog.addEventListener('cancel', (e) => { if (e.target === dialog) { e.preventDefault(); closePopup(); } });
+      dialog.addEventListener('close', () => { if (overlay === dialog) closePopup(); });
+      shadow.append(dialog);
       document.addEventListener('keydown', onKey, true);
       window.addEventListener('blur', onFrameFocus);
       focusTimer = setInterval(checkFrameFocus, FOCUS_CHECK);
+    }
+    // Also when the page dropped the host while the popup was open: put back,
+    // the dialog still has its open attribute but is no longer modal.
+    if (!overlay.matches(':modal')) {
+      overlay.removeAttribute('open');
+      overlay.showModal();
     }
     const card = el('div', { class: 'lb-card', tabindex: '-1' });
     const close = el('button', { class: 'lb-close', type: 'button', 'aria-label': 'Close', text: '×' });
@@ -677,6 +694,8 @@
     if (e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
     const a = e.composedPath().find((n) => n instanceof HTMLAnchorElement);
     if (!a) return;
+    // In an editor, a click on a link places the cursor and opens nothing.
+    if (a.isContentEditable) return;
     const ref = parseLink(a.href);
     if (!ref) return;
     // A site switched off in the settings opens as any other link does.

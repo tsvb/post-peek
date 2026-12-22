@@ -22,11 +22,18 @@ const LINKS = {
   bsky: 'https://bsky.app/profile/bsky.app/post/3l6oveex3ii2l',
   bskymissing: 'https://bsky.app/profile/bsky.app/post/3l6oveex3ii2x',
   plain: 'https://example.com/status/20',
+  video: 'https://bsky.app/profile/bsky.app/post/3n4pwhcnzok2b',
 };
 const PAGE = `<!doctype html><meta charset="utf-8"><title>check</title>${
   Object.entries(LINKS).map(([id, href]) => `<p><a id="${id}" href="${href}">${id}</a></p>`).join('')}`;
+// The same links where the popup has something to get past.
+const PAGES = {
+  '/dialog': `${PAGE.replace('<p>', '<dialog id="modal"><p>')}</dialog><script>document.getElementById('modal').showModal()</script>`,
+  '/transform': PAGE.replace('<p>', '<style>body { transform: translateZ(0); }</style><div style="height: 3000px"></div><p>') + '<div style="height: 3000px"></div>',
+  '/edit': `${PAGE.replace('<p>', '<div contenteditable><p>')}</div>`,
+};
 const HEADERS = {
-  '/csp': { 'content-security-policy': "default-src 'none'; frame-src 'none'; img-src 'none'" },
+  '/csp': { 'content-security-policy': "default-src 'none'; frame-src 'none'; img-src 'none'; media-src 'none'" },
   '/coep': { 'cross-origin-embedder-policy': 'require-corp' },
 };
 
@@ -48,7 +55,7 @@ async function until(what, fn, ms = 20000) {
 function serve() {
   const server = http.createServer((req, res) => {
     res.writeHead(200, { 'content-type': 'text/html', ...HEADERS[req.url] });
-    res.end(PAGE);
+    res.end(PAGES[req.url] || PAGE);
   });
   return new Promise((ok) => server.listen(0, '127.0.0.1', () => ok({
     url: `http://127.0.0.1:${server.address().port}`,
@@ -113,10 +120,12 @@ async function openChrome(profile) {
   });
 
   const urls = new Map();
+  const frames = [];
   let requests = [];
   c.on((m) => {
     if (m.method === 'Target.attachedToTarget') {
       const s = m.params.sessionId;
+      frames.push(m.params);
       const quiet = (p) => p.catch(() => {});
       quiet(c.call('Network.enable', {}, s));
       quiet(c.call('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: true, flatten: true }, s));
@@ -152,9 +161,19 @@ async function openChrome(profile) {
       for (const type of ['keyDown', 'keyUp']) await c.call('Input.dispatchKeyEvent', { type, key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 }, s);
     },
     popup: async () => readPopup(node((await c.call('DOM.getDocument', { depth: -1, pierce: true }, s)).root)),
-    clearRequests: () => { requests = []; },
-    // Every header of each request to X.
-    xRequests: () => requests.filter((r) => isX(urls.get(r.requestId) || ''))
+    clearRequests: () => { requests = []; frames.length = 0; },
+    // Runs in the newest frame at an address, as if the user had just clicked there.
+    inFrame: async (address, expression) => {
+      const ask = async (f, what) => (await c.call('Runtime.evaluate', { expression: what, returnByValue: true, awaitPromise: true, userGesture: true }, f.sessionId)).result.value;
+      // Each frame is asked, as one may be attached before it has an address.
+      const frame = await until(`the frame ${address}`, async () => {
+        for (const f of [...frames].reverse()) if ((await ask(f, 'location.href').catch(() => null))?.startsWith(address)) return f;
+        return null;
+      });
+      return ask(frame, expression);
+    },
+    // Every header of each request to X, or to the hosts given.
+    xRequests: (to = isX) => requests.filter((r) => to(urls.get(r.requestId) || ''))
       .map((r) => ({ url: urls.get(r.requestId), headers: Object.fromEntries(Object.entries(r.headers).map(([k, v]) => [k.toLowerCase(), v])) })),
     gone: () => proc.exitCode !== null || proc.signalCode !== null,
     close: () => stop(proc),
@@ -261,15 +280,17 @@ async function peek(b, site, id, page = '/') {
   await b.goto(site.url + page);
   await until('the dots', () => b.evaluate("document.documentElement.hasAttribute('data-postpeek-dots')"));
   b.clearRequests();
-  const at = JSON.parse(await b.evaluate(`(() => { const r = document.getElementById('${id}').getBoundingClientRect(); return JSON.stringify([r.x + 4, r.y + r.height / 2]); })()`));
+  const at = JSON.parse(await b.evaluate(`(() => { const a = document.getElementById('${id}'); a.scrollIntoView({ block: 'center' }); const r = a.getBoundingClientRect(); return JSON.stringify([r.x + 4, r.y + r.height / 2]); })()`));
   const start = Date.now();
   await b.click(...at);
+  if (page === '/edit') return sleep(1000).then(b.popup);
   const popup = await until('the popup', async () => { const p = await b.popup(); return p && !p.text.includes('Peeking…') && p; });
   return { ...popup, ms: Date.now() - start };
 }
 
+const says = (p, text) => expect(p.text.includes(text), `the popup says: ${p.text.slice(0, 200)}`);
+
 function suite(b, site, { firefox }) {
-  const says = (p, text) => expect(p.text.includes(text), `the popup says: ${p.text.slice(0, 200)}`);
   const closes = async () => { await b.escape(); await until('Esc to close the popup', async () => !(await b.popup()), 3000); };
 
   return [
@@ -277,7 +298,7 @@ function suite(b, site, { firefox }) {
       await b.goto(`${site.url}/`);
       await until('the dots', () => b.evaluate("document.documentElement.hasAttribute('data-postpeek-dots')"));
       const dotted = await b.evaluate("[...document.querySelectorAll('a')].filter((a) => getComputedStyle(a, '::after').content !== 'none').map((a) => a.id).join()");
-      expect(dotted === 'x,xmissing,bsky,bskymissing', `dotted: ${dotted}`);
+      expect(dotted === 'x,xmissing,bsky,bskymissing,video', `dotted: ${dotted}`);
     }],
     ['an X post opens, with no cookie or page address sent, and Esc closes it', async () => {
       const p = await peek(b, site, 'x');
@@ -315,11 +336,56 @@ function suite(b, site, { firefox }) {
       expect(p.embed > 50, `the popup says: ${p.text}`);
     }],
     ['a site that refuses embeds is explained', async () => says(await peek(b, site, 'x', '/coep'), firefox ? 'blocked or could not be reached' : 'does not allow')],
+    ["the popup opens above a page's own modal dialog", async () => {
+      says(await peek(b, site, 'bsky', '/dialog'), 'Open on Bluesky');
+      // The popup's backdrop is there to be clicked, not the page's dialog.
+      await b.click(5, 200);
+      await until('a click beside the post to close the popup', async () => !(await b.popup()), 3000);
+      expect(await b.evaluate("document.getElementById('modal').open"), "the page's own dialog closed too");
+      says(await peek(b, site, 'bsky', '/dialog'), 'Open on Bluesky');
+      await closes();
+    }],
+    ['the page stays where it is when its body has a transform', async () => {
+      says(await peek(b, site, 'bsky', '/transform'), 'Open on Bluesky');
+      expect(await b.evaluate('scrollY') > 1000, 'the page jumped to the top');
+      await closes();
+      expect(await b.evaluate('scrollY') > 1000, 'the page jumped when the popup closed');
+    }],
+    ['a click on a link in an editor opens nothing', async () => {
+      expect(!(await peek(b, site, 'bsky', '/edit')), 'the popup opened');
+    }],
     ...(firefox ? [] : [['a website cannot load the extension page', async () => {
       await b.goto(`${site.url}/`);
       const got = await b.evaluate(`fetch(${JSON.stringify(b.extensionUrl)}).then(() => 'loaded', () => 'refused')`);
       expect(got === 'refused', got);
     }]]),
+  ];
+}
+
+// Only Chrome plays Bluesky's video (HLS) and can be asked from inside a frame.
+function videoSuite(b, site) {
+  return [
+    ['a video in an X post may go fullscreen', async () => {
+      const p = await peek(b, site, 'x');
+      expect(p.embed > 50, `the popup says: ${p.text}`);
+      const got = await b.inFrame('https://platform.twitter.com/', 'document.body.requestFullscreen().then(() => "allowed", (e) => e.message)');
+      expect(got === 'allowed', got);
+    }],
+    ...[['on any page', '/'], ['on a page whose CSP forbids media', '/csp'], ['on a page that refuses embeds', '/coep']].map(([where, page]) => [
+      `a Bluesky video plays ${where}, and does not name the page`, async () => {
+        says(await peek(b, site, 'video', page), 'Open on Bluesky');
+        const video = (e) => b.inFrame('about:srcdoc', `(() => { const v = document.querySelector('video'); return ${e}; })()`);
+        await until('the player', () => video('!!v'));
+        await video('(v.muted = true, v.play().catch(() => {}), 1)');
+        await until('the video to play', () => video('v.currentTime > 0.5'), 12000);
+        const sent = b.xRequests((url) => url.startsWith('https://video.') && url.includes('.m3u8'));
+        expect(sent.length > 0, 'no request for the video was seen');
+        for (const { url, headers } of sent) {
+          expect(headers.origin === 'null' && !headers.referer && !headers.cookie, `${url} went with ${JSON.stringify(headers)}`);
+        }
+        const seen = await b.evaluate("performance.getEntriesByType('resource').map((e) => e.name).join()");
+        expect(!seen.includes('bsky'), `the page can see the video: ${seen}`);
+      }]),
   ];
 }
 
@@ -385,7 +451,10 @@ async function check(open, cases, options) {
   const only = process.argv[2];
   if (only && !['chrome', 'firefox'].includes(only)) throw new Error(`unknown browser: ${only}`);
   const runs = [];
-  if (only !== 'firefox') runs.push(check(openChrome, suite, { firefox: false }));
+  if (only !== 'firefox') {
+    runs.push(check(openChrome, suite, { firefox: false }));
+    runs.push(check(openChrome, videoSuite, {}));
+  }
   if (only !== 'chrome') {
     runs.push(check(openFirefox, suite, { firefox: true }));
     runs.push(check(openFirefox, blockedSuite, { firefox: true, blocked: true }));

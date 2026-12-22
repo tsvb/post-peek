@@ -16,6 +16,7 @@ const pkg = JSON.parse(read('package.json'));
 const contentJs = read('src/content.js');
 // content.js less X's embed, which follows rules of its own.
 const withoutXEmbed = contentJs.replace(sliceFn(contentJs, 'showXEmbed'), '');
+const playerJs = read('src/player.js');
 const contentCss = read('src/content.css');
 const backgroundJs = read('src/background.js');
 const { toFirefoxManifest } = require('../scripts/firefox-manifest');
@@ -123,13 +124,13 @@ test('manifest asks for only the declared permissions', () => {
 });
 
 // A web-accessible resource gives any site a chrome-extension:// URL to probe.
-// The one exception is the frame that holds X's embed, marked use_dynamic_url
-// so websites cannot load it to detect the extension (Chrome 159 refuses a
-// page's request for it, though it still serves it at the fixed extension ID).
+// The exceptions are the frames that hold X's embed and a Bluesky video, marked
+// use_dynamic_url so websites cannot load them to detect the extension (Chrome 159 refuses a
+// page's request, though it still serves them at the fixed extension ID).
 // Firefox already gives each browser instance a random UUID.
-test('the only web-accessible resource is the X embed frame, behind a dynamic URL', () => {
+test('the only web-accessible resources are the X embed and video frames, behind a dynamic URL', () => {
   assert.deepStrictEqual(manifest.web_accessible_resources, [{
-    resources: ['src/x-embed.html'],
+    resources: ['src/x-embed.html', 'src/player.html'],
     matches: ['http://*/*', 'https://*/*'],
     use_dynamic_url: true,
   }]);
@@ -137,7 +138,7 @@ test('the only web-accessible resource is the X embed frame, behind a dynamic UR
 
 test('content scripts load popup-css.js first, at document_start', () => {
   const cs = manifest.content_scripts[0];
-  assert.deepStrictEqual(cs.js, ['src/popup-css.js', 'src/content.js']);
+  assert.deepStrictEqual(cs.js, ['src/popup-css.js', 'src/player-doc.js', 'src/content.js']);
   // document_start is what keeps the dot setting ahead of first paint.
   assert.strictEqual(cs.run_at, 'document_start');
   assert.strictEqual(cs.all_frames, false);
@@ -159,6 +160,7 @@ test('every file the manifest references exists', () => {
     manifest.action.default_popup,
     ...manifest.web_accessible_resources.flatMap((w) => w.resources),
     'src/x-embed.js',
+    'src/player.js',
   ]);
   for (const f of refs) {
     assert.ok(fs.existsSync(path.join(root, f)), `missing ${f}`);
@@ -326,29 +328,119 @@ test('the service worker checks Bluesky links with the same patterns', () => {
 // player must be the sandboxed, no-referrer, cookie-free frame player() builds.
 test('videos play only inside the sandboxed no-referrer frame', () => {
   const player = sliceFn(contentJs, 'player');
+  const bare = (src) => src.replace(/^\s*\/\/.*$/gm, '');
   assert.ok(player.includes('safeMediaUrl(src)'), 'player() must check the video host');
-  // allow-scripts only for GIFs, whose autoplay the sandbox would otherwise block.
-  assert.match(player, /el\('iframe', \{[^}]*sandbox: gif \? 'allow-scripts' : ''/, 'the frame must be sandboxed');
-  assert.ok(!/<script/i.test(player), 'the frame document must not carry a script');
-  assert.ok(player.includes('<meta name="referrer" content="no-referrer">'), 'the frame needs a no-referrer policy');
-  assert.match(player, /<video [^>]*crossorigin="anonymous"/, 'the video must be requested without cookies');
-  assert.ok(player.includes('preload="none"'), 'video must not load before play is pressed');
-  // allow-same-origin would give the frame the page's origin back, and with it
-  // the Origin header this frame exists to avoid.
-  const code = contentJs.replace(/^\s*\/\/.*$/gm, '');
-  assert.deepStrictEqual(code.match(/allow-[a-z-]+/g), ['allow-scripts'], 'the player sandbox was loosened');
 
-  // No <video> may be built any other way. The one createElement('video') is
-  // the detached canPlayType probe, which never gets a source.
-  const outside = contentJs.replace(player, '').replace(/^\s*\/\/.*$/gm, '');
-  assert.ok(!/<video/.test(outside), 'video markup is built outside player()');
-  assert.ok(!/el\('video'/.test(contentJs), 'a <video> is built outside player()');
+  // The document itself, run as-is.
+  const { postPeekPlayerDoc } = require('../src/player-doc.js');
+  const doc = postPeekPlayerDoc('https://video.bsky.app/a?x="><script>&y', 'data:image/png;base64,AA"', false);
+  assert.ok(!/ <script|"><script/i.test(doc), 'an address can break out of its attribute');
+  assert.ok(doc.includes('src="https://video.bsky.app/a?x=&quot;><script>&amp;y"') && doc.includes('poster="data:image/png;base64,AA&quot;"'));
+  assert.ok(doc.includes('<meta name="referrer" content="no-referrer">'), 'the frame needs a no-referrer policy');
+  assert.match(doc, /<video [^>]*crossorigin="anonymous"/, 'the video must be requested without cookies');
+  assert.ok(doc.includes('preload="none"') && !doc.includes('autoplay'), 'video must not load before play is pressed');
+  assert.match(postPeekPlayerDoc('https://video.bsky.app/a', null, true), /<video [^>]* autoplay loop muted/);
+  assert.ok(!/<script/i.test(postPeekPlayerDoc('https://video.bsky.app/a', null, true)), 'the frame document must not carry a script');
+
+  // Both places that hold it sandbox it. allow-scripts only for GIFs, whose
+  // autoplay the sandbox would otherwise block. allow-same-origin would give the
+  // frame its holder's origin back, and with it the Origin header this frame
+  // exists to avoid.
+  assert.match(player, /const plain = make\(\{ sandbox: gif \? 'allow-scripts' : '' \}\)/, 'the frame must be sandboxed');
+  assert.ok(player.includes('plain.srcdoc = postPeekPlayerDoc(safe, image, gif)'));
+  assert.ok(playerJs.includes("frame.setAttribute('sandbox', params.gif ? 'allow-scripts' : '');"), 'the frame must be sandboxed');
+  assert.ok(playerJs.indexOf("setAttribute('sandbox'") < playerJs.indexOf('frame.srcdoc ='));
+  for (const src of [contentJs, playerJs]) {
+    assert.deepStrictEqual(bare(src).match(/allow-[a-z-]+/g), ['allow-scripts'], 'the player sandbox was loosened');
+    assert.strictEqual((src.match(/\.srcdoc\s*=/g) || []).length, 1, 'srcdoc is set somewhere else');
+    // No <video> may be built any other way.
+    assert.ok(!/<video/.test(bare(src)), 'video markup is built outside player-doc.js');
+    assert.ok(!/el\('video'/.test(src), 'a <video> is built outside player-doc.js');
+    assert.ok(!/\.(?:innerHTML|outerHTML)\b|insertAdjacentHTML|document\.write/.test(src),
+      'markup is parsed somewhere a <video> could hide');
+  }
+  // The one createElement('video') is the detached canPlayType probe, which
+  // never gets a source.
   const made = contentJs.match(/createElement(?:NS)?\([^)]*video[^)]*\)[^;\n]*/g) || [];
-  assert.strictEqual(made.length, 1, 'a <video> is created outside player()');
+  assert.strictEqual(made.length, 1, 'a <video> is created outside player-doc.js');
   assert.match(made[0], /^createElement\('video'\)\.canPlayType\(/);
-  assert.ok(!/\.(?:innerHTML|outerHTML)\b|insertAdjacentHTML|document\.write/.test(contentJs),
-    'markup is parsed somewhere a <video> could hide');
-  assert.strictEqual((contentJs.match(/\.srcdoc\s*=/g) || []).length, 1, 'srcdoc is set outside player()');
+  assert.ok(!/createElement\('video'\)/.test(playerJs));
+});
+
+// The site's CSP reaches a srcdoc frame the site's page holds, so the extension's
+// own page holds it. Any site may load that page, so its URL is untrusted input.
+test('the video page accepts only well-formed parameters', () => {
+  const { readParams, VIDEO_HOSTS } = require('../src/player.js');
+  const n = 'a'.repeat(32);
+  const src = 'https://video.bsky.app/watch/did%3Aplc%3Aabc/cid/playlist.m3u8';
+  const hash = (o) => `#${new URLSearchParams(o)}`;
+  assert.deepStrictEqual(readParams(hash({ src, n })), { src, poster: null, gif: false, n });
+  assert.deepStrictEqual(readParams(hash({ src, n, gif: '1', poster: 'https://video.cdn.bsky.app/t.jpg' })),
+    { src, poster: 'https://video.cdn.bsky.app/t.jpg', gif: true, n });
+  assert.strictEqual(readParams(hash({ src, n, poster: 'https://evil.example/t.jpg' })).poster, null);
+  for (const bad of [
+    { src: 'https://evil.example/a.m3u8', n }, { src: 'http://video.bsky.app/a', n }, { src: 'javascript:alert(1)', n },
+    { src: 'https://video.bsky.app.evil.example/a', n }, { src, n: 'short' }, { src }, { n }, {},
+  ]) assert.strictEqual(readParams(hash(bad)), null, JSON.stringify(bad));
+  for (const host of VIDEO_HOSTS) assert.ok(MEDIA_HOSTS.includes(host), `${host} is not a declared host`);
+
+  const html = read('src/player.html');
+  assert.ok(html.includes('<meta name="referrer" content="no-referrer">'));
+  assert.ok(html.indexOf('player-doc.js') < html.indexOf('"player.js"'), 'player.js needs player-doc.js first');
+  assert.ok(!/postMessage/.test(playerJs), 'the frame talks to its parent');
+});
+
+// The real player(), with frames and timers a test can drive by hand.
+function playerHarness() {
+  const timers = [], sent = [], frames = [];
+  const make = (_tag, attrs) => {
+    const f = {
+      attrs, isConnected: true, style: { setProperty() {} },
+      addEventListener(type, fn) { this[`on${type}`] = fn; },
+      replaceWith(other) { this.isConnected = false; this.replacement = other; },
+    };
+    frames.push(f);
+    return f;
+  };
+  const api = new Function('el', 'chrome', 'setTimeout', 'embedNonce', 'send', 'safeMediaUrl', 'postPeekPlayerDoc', 'embedHandler', `
+    ${contentJs.match(/const FRAME_READY_GRACE = \d+;/)[0]}
+    ${contentJs.match(/const startedPlayers = new Set\(\);/)[0]}
+    ${sliceFn(contentJs, 'player')}
+    ${extractFn(contentJs, 'onRuntimeMessage')}
+    return { player, onRuntimeMessage, startedPlayers };
+  `)(make, { runtime: { getURL: (p) => p } }, (fn) => timers.push(fn), () => 'd'.repeat(32),
+    (msg) => { sent.push(msg); return Promise.resolve('data:image/png;base64,AA'); }, guards.safeMediaUrl, (...args) => args, null);
+  return { ...api, timers, sent, frames };
+}
+
+test('a video goes into the extension page, or straight into the popup where that is refused', async () => {
+  const src = 'https://video.bsky.app/a.m3u8', poster = 'https://video.bsky.app/t.jpg';
+  const started = playerHarness();
+  const frame = started.player({ src, poster, gif: false, aspect: 1.5 });
+  assert.strictEqual(frame.src, `src/player.html#${new URLSearchParams({ src, n: 'd'.repeat(32), poster })}`);
+  assert.deepStrictEqual(started.sent, [], 'the thumbnail is fetched twice');
+  started.onRuntimeMessage({ type: 'playerEvent', event: 'ready', n: 'd'.repeat(32) });
+  frame.onload();
+  started.timers.forEach((fn) => fn());
+  assert.ok(!frame.replacement, 'a player that started was replaced');
+  assert.strictEqual(started.startedPlayers.size, 0);
+
+  const refused = playerHarness();
+  const gone = refused.player({ src, poster, gif: true });
+  gone.onload();
+  refused.timers.forEach((fn) => fn());
+  await Promise.resolve();
+  assert.strictEqual(gone.replacement.attrs.sandbox, 'allow-scripts');
+  assert.deepStrictEqual(gone.replacement.srcdoc, [src, 'data:image/png;base64,AA', true]);
+
+  const closed = playerHarness();
+  const left = closed.player({ src, gif: false });
+  left.isConnected = false; // the popup was closed in the meantime
+  left.onload();
+  closed.timers.forEach((fn) => fn());
+  assert.strictEqual(closed.frames.length, 1);
+
+  assert.strictEqual(playerHarness().player({ src: 'https://evil.example/a.m3u8' }), null);
 });
 
 // Keys pressed inside a player's frame never reach the page, so Esc would not
@@ -474,8 +566,9 @@ test('images load only through the service worker', () => {
   assert.ok(img.includes("send({ type: 'fetchMedia', url: safe })"), 'img() must fetch through the service worker');
   assert.ok(!/src:|setAttribute/.test(img), 'img() gives the image a source of its own');
   // The only source any element is ever given is the proxied data: URL.
-  // (X's embed frame, the one other source, is checked in the showXEmbed test.)
-  assert.deepStrictEqual(withoutXEmbed.match(/\.src\s*=[^=][^;]*/g), ['.src = data']);
+  // (The other sources are the extension's own pages: X's embed frame, checked
+  // in the showXEmbed test, and the video page.)
+  assert.deepStrictEqual(withoutXEmbed.match(/\.src\s*=[^=][^;]*/g), ['.src = data', ".src = `${chrome.runtime.getURL('src/player.html')}#${hash}`"]);
   assert.ok(!/createElement\('img'\)|new Image\(/.test(contentJs), 'an image is created outside img()');
 
   // Behavior: nothing is requested for a host off the allowlist, and the
@@ -520,8 +613,8 @@ test('gated media is not built before the click', () => {
 
 // ------------------------------------------------------------ click handler
 
-function clickHarness({ orphaned = false, enabled = true, peekX = true, peekBsky = true } = {}) {
-  class Anchor { constructor(href) { this.href = href; } }
+function clickHarness({ orphaned = false, editable = false, enabled = true, peekX = true, peekBsky = true } = {}) {
+  class Anchor { constructor(href) { this.href = href; this.isContentEditable = editable; } }
   const calls = { shown: [], removed: 0, closed: 0 };
   const document = {
     documentElement: { dataset: { postpeekDots: '' } },
@@ -551,6 +644,14 @@ test('a real click on a post link opens the popup', () => {
   assert.ok(e.prevented && e.stopped);
   assert.deepStrictEqual(calls.shown, [{ site: 'x', id: '20' }]);
   assert.ok(!click({ ctrlKey: true }).prevented, 'a modified click must open the link normally');
+});
+
+// In a rich text editor a click on a link places the cursor.
+test('a link being edited is left alone', () => {
+  const { click, calls } = clickHarness({ editable: true });
+  const e = click();
+  assert.ok(!e.prevented && !e.stopped, 'a click in an editor was intercepted');
+  assert.deepStrictEqual(calls.shown, []);
 });
 
 // Each site has its own switch. A link to a site that is off must open as any
@@ -685,6 +786,27 @@ test('the proxy enforces the same allowlist as the popup', () => {
     manifest.host_permissions.map((p) => new URL(p.replace('/*', '/')).hostname).sort(),
     [...bg, ...apis].sort(),
   );
+});
+
+// A page's own modal dialog leaves everything outside it inert, and a transform
+// on <body> moves position: fixed off the window. Only the top layer escapes both.
+test('the popup is a modal dialog, and closes as one', () => {
+  const show = sliceFn(contentJs, 'showPost');
+  assert.ok(show.includes("overlay = el('dialog', { class: 'lb-overlay'"));
+  assert.ok(show.indexOf('overlay.showModal()') > show.indexOf('shadow.append(dialog)'));
+  assert.match(show, /if \(!overlay\.matches\(':modal'\)\) \{\s*overlay\.removeAttribute\('open'\);\s*overlay\.showModal\(\);/, 'a re-attached popup must become modal again');
+  // The page stays inert until the dialog closes, so focus can go back only then.
+  const log = [];
+  new Function('log', `
+    let overlay = { close: () => log.push('close'), remove: () => log.push('remove') }, focusTimer = 0, focusInFrame = false;
+    let lastFocus = { focus: (o) => log.push(['focus', o]) };
+    const stopEmbed = () => {}, onKey = 0, onFrameFocus = 0, clearInterval = () => {};
+    const document = { removeEventListener() {} }, window = document;
+    ${extractFn(contentJs, 'closePopup')}
+    closePopup(); closePopup();
+  `)(log);
+  assert.deepStrictEqual(log, ['close', 'remove', ['focus', { preventScroll: true }]]);
+  assert.match(read('src/popup-css.js'), /\.lb-overlay::backdrop \{ background: transparent; \}/);
 });
 
 // A custom element name would let the page define it and read the closed
@@ -904,6 +1026,9 @@ test('the embed frame is credentialless, sends no Referer and cannot navigate th
   assert.ok(code.includes('frame.credentialless = true;'));
   assert.ok(code.includes("frame.setAttribute('referrerpolicy', 'no-referrer');"));
   assert.ok(code.includes("frame.setAttribute('sandbox', 'allow-scripts allow-same-origin allow-popups allow-popups-to-escape-sandbox');"));
+  // Videos in the post can go fullscreen only if both frames around them allow it.
+  assert.ok(code.includes("frame.setAttribute('allowfullscreen', '');"));
+  assert.match(sliceFn(contentJs, 'showXEmbed'), /allowfullscreen: ''/);
   assert.ok(!/allow-top-navigation|allow-forms|allow-modals/.test(code), 'the embed may navigate or prompt');
   assert.ok(read('src/x-embed.html').includes('<meta name="referrer" content="no-referrer">'));
   // The source is set once, last, after credentialless is in place.
@@ -988,7 +1113,11 @@ test('the service worker relays embed events only from the embed frame, to its t
   assert.deepStrictEqual(bg.sent.pop()[1], { type: 'xEmbedEvent', n, event: 'ready' });
   assert.strictEqual(bg.relayEmbed({ event: 'unreachable', n }, frame), true);
   assert.deepStrictEqual(bg.sent.pop()[1], { type: 'xEmbedEvent', n, event: 'unreachable' });
+  const video = { ...frame, url: 'chrome-extension://dyn/src/player.html#src=x' };
+  assert.strictEqual(bg.relayEmbed({ event: 'ready', n }, video), true);
+  assert.deepStrictEqual(bg.sent.pop(), [7, { type: 'playerEvent', n, event: 'ready' }, { frameId: 0 }]);
   for (const [msg, sender] of [
+    [{ event: 'resize', n, height: 10 }, video],
     [{ event: 'resize', n, height: 10 }, { ...frame, url: 'https://evil.example/src/x-embed.html' }], // a content script
     [{ event: 'resize', n, height: 10 }, { ...frame, id: 'other' }],
     [{ event: 'resize', n, height: 10 }, { ...frame, url: 'chrome-extension://dyn/options/options.html' }],
@@ -1014,10 +1143,10 @@ function embedHarness() {
   const api = new Function('el', 'chrome', 'setTimeout', 'clearTimeout', 'navigator', 'darkTheme', 'embedNonce', `
     let embedCleanup = null, embedHandler = null;
     ${contentJs.match(/const X_EMBED_TIMEOUT = \d+;/)[0]}
-    ${contentJs.match(/const X_EMBED_READY_GRACE = \d+;/)[0]}
+    ${contentJs.match(/const FRAME_READY_GRACE = \d+;/)[0]}
     ${extractFn(contentJs, 'stopEmbed')}
     ${sliceFn(contentJs, 'showXEmbed')}
-    return { showXEmbed, event: (msg) => embedHandler?.on(msg), X_EMBED_TIMEOUT, X_EMBED_READY_GRACE };
+    return { showXEmbed, event: (msg) => embedHandler?.on(msg), X_EMBED_TIMEOUT, FRAME_READY_GRACE };
   `)(() => frame, { runtime: { getURL: (p) => p } }, (fn, ms) => { timers.set(++nextTimer, { fn, ms }); return nextTimer; },
     (id) => timers.delete(id), { language: 'en' }, () => false, () => 'c'.repeat(32));
   api.showXEmbed({ id: '20' }, card, (code) => failed.push(code));
@@ -1029,10 +1158,10 @@ function embedHarness() {
 // error page in the frame. It fires load like any other, but reports nothing.
 test('a frame the page refuses fails soon after it loads', () => {
   const refused = embedHarness();
-  refused.fire(refused.X_EMBED_READY_GRACE);
+  refused.fire(refused.FRAME_READY_GRACE);
   assert.deepStrictEqual(refused.failed, [], 'failed before the frame loaded');
   refused.frame.onload();
-  refused.fire(refused.X_EMBED_READY_GRACE);
+  refused.fire(refused.FRAME_READY_GRACE);
   assert.deepStrictEqual(refused.failed, ['EMBED_BLOCKED']);
   assert.ok(refused.frame.removed);
   assert.strictEqual(refused.timers.size, 0, 'a timer outlived the embed');
@@ -1049,7 +1178,7 @@ test('a frame the page refuses fails soon after it loads', () => {
   const slow = embedHarness();
   slow.event({ event: 'ready' });
   slow.frame.onload();
-  slow.fire(slow.X_EMBED_READY_GRACE);
+  slow.fire(slow.FRAME_READY_GRACE);
   assert.deepStrictEqual(slow.failed, []);
   slow.fire(slow.X_EMBED_TIMEOUT);
   assert.deepStrictEqual(slow.failed, ['EMBED_TIMEOUT']);

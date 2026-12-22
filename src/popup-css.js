@@ -40,10 +40,18 @@ var POST_PEEK_CSS = `
 }
 *, *::before, *::after { box-sizing: border-box; }
 
+/* A modal <dialog>, so it needs no z-index. The size, margin, border and
+   ::backdrop undo the browser's own dialog styles. */
 .lb-overlay {
   position: fixed;
   inset: 0;
-  z-index: 2147483647;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  border: 0;
+  outline: none;
   display: flex;
   align-items: flex-start;
   justify-content: center;
@@ -52,6 +60,7 @@ var POST_PEEK_CSS = `
   overflow-y: auto;
   animation: lb-fade 120ms ease-out;
 }
+.lb-overlay::backdrop { background: transparent; }
 @keyframes lb-fade { from { opacity: 0; } to { opacity: 1; } }
 
 .lb-card {

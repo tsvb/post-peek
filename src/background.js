@@ -149,21 +149,26 @@ async function fetchMedia(url) {
 // The X embed's frame (src/x-embed.html) reports through here: that it has
 // started, its height, and whether the post loaded or X could not be reached go
 // to the content script of the tab that holds the frame, and to its top frame
-// only, where the popup is.
-// Nothing else is relayed. Only that extension page may send these: a content
+// only, where the popup is. A video's frame (src/player.html) reports only that
+// it has started.
+// Nothing else is relayed. Only those extension pages may send these: a content
 // script's sender URL is the page it runs on, and content scripts never run on
 // extension pages.
-const X_EMBED_EVENTS = new Set(['ready', 'resize', 'rendered', 'no_results', 'unreachable']);
+const FRAME_EVENTS = new Map([
+  ['/src/x-embed.html', { type: 'xEmbedEvent', events: ['ready', 'resize', 'rendered', 'no_results', 'unreachable'] }],
+  ['/src/player.html', { type: 'playerEvent', events: ['ready'] }],
+]);
 
 function relayEmbed(msg, sender) {
   if (sender?.id !== chrome.runtime.id) return false;
   let from;
   try { from = new URL(sender.url); } catch { return false; }
-  if (!/^(?:chrome|moz)-extension:$/.test(from.protocol) || from.pathname !== '/src/x-embed.html') return false;
+  const page = FRAME_EVENTS.get(from.pathname);
+  if (!/^(?:chrome|moz)-extension:$/.test(from.protocol) || !page) return false;
   const tabId = sender.tab?.id;
   if (!Number.isInteger(tabId) || tabId < 0) return false;
-  if (!X_EMBED_EVENTS.has(msg.event) || !/^[0-9a-f]{32}$/.test(String(msg.n))) return false;
-  const out = { type: 'xEmbedEvent', n: msg.n, event: msg.event };
+  if (!page.events.includes(msg.event) || !/^[0-9a-f]{32}$/.test(String(msg.n))) return false;
+  const out = { type: page.type, n: msg.n, event: msg.event };
   if (msg.event === 'resize') {
     const h = Number(msg.height);
     if (!(h > 0 && h < 20000)) return false;
@@ -174,7 +179,7 @@ function relayEmbed(msg, sender) {
 }
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
-  if (msg?.type === 'xEmbedEvent') {
+  if (msg?.type === 'xEmbedEvent' || msg?.type === 'playerEvent') {
     sendResponse({ ok: relayEmbed(msg, sender) });
     return false;
   }

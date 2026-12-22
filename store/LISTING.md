@@ -43,7 +43,7 @@ Bluesky posts are fetched anonymously from Bluesky's public API, the one behind 
 
 Bluesky's choices are respected: posts whose authors hide them from logged-out viewers and posts Bluesky's moderators have hidden are not shown, and media labeled adult or graphic stays behind a click and is not fetched until you ask.
 
-The extension never scans the pages you visit or touches their links. The dot marker is pure CSS, only the link you click is inspected, and only clicks you make yourself count. Its one web-accessible file is the frame that holds X's embed, which websites cannot load themselves, and with the dot marker turned off it writes nothing to the page until you open a post. A site that goes looking can still tell the extension is installed, because the dot stylesheet is present on every page.
+The extension never scans the pages you visit or touches their links. The dot marker is pure CSS, only the link you click is inspected, and only clicks you make yourself count. Its only web-accessible files are the pages that hold X's embed and a Bluesky video, which websites cannot load themselves, and with the dot marker turned off it writes nothing to the page until you open a post. A site that goes looking can still tell the extension is installed, because the dot stylesheet is present on every page.
 
 The extension collects nothing. No analytics, no telemetry, no accounts, no servers of ours. Your only stored data is five settings (on/off, on/off for each of X and Bluesky, dot marker, theme) kept on your device in Chrome's local extension storage, never synced.
 
@@ -85,7 +85,7 @@ public.api.bsky.app fetches the public content of the Bluesky post the user clic
 
 Select **No, I am not using remote code**. If the justification box is still required:
 
-All code that runs with the extension's privileges ships in the extension package. Bluesky post content is fetched as data (JSON) and rendered with DOM APIs; no scripts are downloaded or executed. X posts are shown by framing X's public embed page (platform.twitter.com/embed/Tweet.html), as any website that embeds a post does: X's code runs in X's own origin, inside a sandboxed, credentialless iframe, with no access to extension APIs. The extension page that holds that iframe (src/x-embed.html) loads only its packaged script, src/x-embed.js. Video plays in a sandboxed frame that contains markup only. A GIF's frame carries sandbox="allow-scripts" only because that is what lifts the sandbox's block on autoplay; the frame's document still has no script, and without allow-same-origin its origin stays opaque.
+All code that runs with the extension's privileges ships in the extension package. Bluesky post content is fetched as data (JSON) and rendered with DOM APIs; no scripts are downloaded or executed. X posts are shown by framing X's public embed page (platform.twitter.com/embed/Tweet.html), as any website that embeds a post does: X's code runs in X's own origin, inside a sandboxed, credentialless iframe, with no access to extension APIs. The extension page that holds that iframe (src/x-embed.html) loads only its packaged script, src/x-embed.js. Video plays in a sandboxed frame that contains markup only, held by a second extension page (src/player.html) that loads only its packaged scripts, src/player-doc.js and src/player.js. A GIF's frame carries sandbox="allow-scripts" only because that is what lifts the sandbox's block on autoplay; the frame's document still has no script, and without allow-same-origin its origin stays opaque.
 
 ### Data usage
 
