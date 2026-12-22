@@ -30,6 +30,7 @@ const HEADERS = {
   '/coep': { 'cross-origin-embedder-policy': 'require-corp' },
 };
 
+const running = new Set();
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const LIMIT = 90 * 1000; // for one browser's whole run
 const isX = (url) => /^https:\/\/([^/]+\.)?(x\.com|twitter\.com|twimg\.com)(\/|$)/.test(url);
@@ -100,6 +101,7 @@ async function openChrome(profile) {
   execFileSync('unzip', ['-q', path.join(root, 'dist', `post-peek-${version}.zip`), '-d', ext]);
   const proc = spawn(CHROME, ['--headless=new', '--no-first-run', '--use-mock-keychain', '--remote-debugging-pipe', '--enable-unsafe-extension-debugging',
     `--user-data-dir=${path.join(profile, 'data')}`, 'about:blank'], { stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'] });
+  running.add(proc);
   const c = rpc((m) => proc.stdio[3].write(`${m}\0`));
   proc.stdio[3].on('error', () => {});
   proc.on('exit', c.lost);
@@ -174,6 +176,7 @@ async function openFirefox(profile, { blocked = false } = {}) {
   }
   const proc = spawn(FIREFOX, ['--headless', '--no-remote', '--profile', data, '--remote-debugging-port', '0', '--remote-allow-system-access'],
     { stdio: ['ignore', 'ignore', 'pipe'], env: { ...process.env, MOZ_REMOTE_ALLOW_SYSTEM_ACCESS: '1' } });
+  running.add(proc);
   const url = await new Promise((ok, fail) => {
     let err = '';
     proc.stderr.on('data', (d) => { err += d; const m = /BiDi listening on (ws:\S+)/.exec(err); if (m) ok(m[1]); });
@@ -336,8 +339,12 @@ async function check(open, cases, options) {
   const say = (line) => console.log(`${label}  ${line}`);
   const end = Date.now() + LIMIT;
   const launch = async () => {
-    profiles.push(fs.mkdtempSync(path.join(os.tmpdir(), 'post-peek-check-')));
-    b = await open(profiles.at(-1), options);
+    const start = () => {
+      profiles.push(fs.mkdtempSync(path.join(os.tmpdir(), 'post-peek-check-')));
+      return open(profiles.at(-1), options);
+    };
+    // A busy machine can leave a browser stuck at startup; try one more.
+    b = await start().catch((e) => { console.log(`note: a browser did not start (${e.message}); trying again`); return start(); });
     label = `[${b.name}${options.blocked ? ', tracking protection on' : ''}]`;
     return cases(b, site, options);
   };
@@ -385,5 +392,6 @@ async function check(open, cases, options) {
   }
   const failed = (await Promise.all(runs)).reduce((a, n) => a + n, 0);
   console.log(failed ? `${failed} failed` : 'all passed');
+  await Promise.all([...running].map(stop)); // any that never got as far as a test
   process.exit(failed ? 1 : 0);
 })();

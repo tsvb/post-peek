@@ -16,6 +16,8 @@ and each released version is a git tag and an upload to the Chrome Web Store and
   Firefox on sites that send `Cross-Origin-Embedder-Policy: require-corp`.
 - The addons.mozilla.org description is written in Markdown. AMO no longer renders HTML, so
   the live listing showed its tags as text.
+- The privacy policy says that X's servers can set cookies of their own inside the embed's
+  frame. Cookies you already have from X were never sent, and still are not.
 
 ### Added
 
