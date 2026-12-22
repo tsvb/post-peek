@@ -3,7 +3,7 @@
 All notable changes to Post Peek. Versions follow [semantic versioning](https://semver.org/),
 and each released version is a git tag and an upload to the Chrome Web Store and addons.mozilla.org.
 
-## Unreleased
+## [1.5.2] - 2026-12-22
 
 ### Fixed
 
@@ -374,7 +374,9 @@ Repository and test changes only. The packaged extension - `manifest.json`, `src
   a release workflow that checks the tag against the manifest version and attaches the
   zip to a GitHub release, and Chrome Web Store listing copy, screenshots, and promo tiles.
 
-[Unreleased]: https://github.com/tsvb/post-peek/compare/v1.5.0...HEAD
+[Unreleased]: https://github.com/tsvb/post-peek/compare/v1.5.2...HEAD
+[1.5.2]: https://github.com/tsvb/post-peek/releases/tag/v1.5.2
+[1.5.1]: https://github.com/tsvb/post-peek/releases/tag/v1.5.1
 [1.5.0]: https://github.com/tsvb/post-peek/releases/tag/v1.5.0
 [1.4.0]: https://github.com/tsvb/post-peek/releases/tag/v1.4.0
 [1.3.0]: https://github.com/tsvb/post-peek/releases/tag/v1.3.0
